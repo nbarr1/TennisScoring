@@ -105,11 +105,85 @@ import css from "./admin.module.css";
  * it, so switching tabs never resets a half-built schedule or a pending row,
  * exactly as when they were one file.
  */
-export default function AdminPage(): React.JSX.Element {
+/** Per-viewer memory of the division a multi-division leader last opened. */
+const ADMIN_DIVISION_STORAGE_PREFIX = "admin-division:";
+
+function readStoredAdminDivision(uid: string): string | null {
+  try {
+    return window.localStorage.getItem(ADMIN_DIVISION_STORAGE_PREFIX + uid);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAdminDivision(uid: string, divisionId: string) {
+  try {
+    window.localStorage.setItem(ADMIN_DIVISION_STORAGE_PREFIX + uid, divisionId);
+  } catch {
+    // Storage can be unavailable (private window, blocked site data); the picker still works.
+  }
+}
+
+/** A division the signed-in account leads, as the header's division picker lists it. */
+type LedDivisionOption = { id: string; name: string };
+
+/*
+ * A leader can run more than one division. The picker lives above the page so that choosing
+ * another division remounts the page: every piece of state below (roster selection, pending
+ * level writes, drafts, the scheduler's player list, the open dialog) belongs to one division,
+ * and a remount is the one way none of it can carry over into the next. The season carries
+ * over, since it means the same thing in every division.
+ */
+export default function AdminRoute(): React.JSX.Element {
+  const { firebaseUser } = useAuthUser();
+  const uid = firebaseUser?.uid ?? null;
+  // undefined until storage has been read, so the page doesn't subscribe for the wrong division first.
+  const [selection, setSelection] = useState<{ uid: string | null; divisionId: string | null } | undefined>(
+    undefined,
+  );
+  const [seasonId, setSeasonId] = useState(() => currentSeasonForDate().id);
+  useEffect(() => {
+    setSelection({ uid, divisionId: uid ? readStoredAdminDivision(uid) : null });
+  }, [uid]);
+  const selectDivision = useCallback(
+    (divisionId: string) => {
+      if (uid) writeStoredAdminDivision(uid, divisionId);
+      setSelection({ uid, divisionId });
+    },
+    [uid],
+  );
+  const ready = selection !== undefined && selection.uid === uid;
+  return (
+    <AdminPage
+      key={ready ? selection.divisionId ?? "default" : "pending"}
+      preferredDivisionId={ready ? selection.divisionId : null}
+      selectionReady={ready}
+      onSelectDivision={selectDivision}
+      initialSeasonId={seasonId}
+      onSeasonChange={setSeasonId}
+    />
+  );
+}
+
+function AdminPage({
+  preferredDivisionId,
+  selectionReady,
+  onSelectDivision,
+  initialSeasonId,
+  onSeasonChange,
+}: {
+  preferredDivisionId: string | null;
+  selectionReady: boolean;
+  onSelectDivision: (divisionId: string) => void;
+  initialSeasonId: string;
+  onSeasonChange: (seasonId: string) => void;
+}): React.JSX.Element {
   const { firebaseUser, loading: authLoading } = useAuthUser();
   const router = useRouter();
   const announce = useAnnounce();
   const [division, setDivision] = useState<Division | null>(null);
+  // Every division this account leads. The header shows a picker only when there are two or more.
+  const [ledDivisions, setLedDivisions] = useState<LedDivisionOption[]>([]);
   const [players, setPlayers] = useState<User[]>([]);
   const [needsMergeForUserId, setNeedsMergeForUserId] = useState<string | null>(
     null,
@@ -155,7 +229,9 @@ export default function AdminPage(): React.JSX.Element {
   const [levelFormOpen, setLevelFormOpen] = useState(false);
   const [levelMessage, setLevelMessage] = useState("");
   // The season is page-level context: every panel (roster, levels, scheduler, exports) reads it.
-  const [adminSeasonId, setAdminSeasonId] = useState(currentSeason.id);
+  const [adminSeasonId, setAdminSeasonId] = useState(
+    () => seasonOptions.find((season) => season.id === initialSeasonId)?.id ?? currentSeason.id,
+  );
   const [viewAsUser, setViewAsUser] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>("roster");
   // The roster shows every player on the season, waitlisted included — leaving them out
@@ -531,11 +607,15 @@ export default function AdminPage(): React.JSX.Element {
   useEffect(() => {
     if (!firebaseUser) {
       setDivision(null);
+      setLedDivisions([]);
       setPlayers([]);
       setLoading(false);
       setPageError("");
       return;
     }
+    // Wait for the remembered division to be read, so a multi-division leader's page never
+    // starts loading one division's roster only to replace it with another's.
+    if (!selectionReady) return;
     const leaderQuery = query(
       divisionsCol(),
       where("leaderIds", "array-contains", firebaseUser.uid),
@@ -552,11 +632,14 @@ export default function AdminPage(): React.JSX.Element {
         let div: Division | null = null;
 
         if (!leaderSnap.empty) {
-          div = {
-            id: leaderSnap.docs[0].id,
-            ...(leaderSnap.docs[0].data() as Omit<Division, "id">),
-          };
+          const led = leaderSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<Division, "id">) }))
+            .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
+          setLedDivisions(led.map((d) => ({ id: d.id, name: d.name || "Untitled division" })));
+          // The chosen division when this account still leads it, otherwise the first by name.
+          div = led.find((d) => d.id === preferredDivisionId) ?? led[0];
         } else {
+          setLedDivisions([]);
           const profileSnap = await getDoc(userDoc(firebaseUser.uid));
           const profileDivisionId = profileSnap.data()?.divisionId;
           if (typeof profileDivisionId === "string" && profileDivisionId.trim()) {
@@ -649,6 +732,7 @@ export default function AdminPage(): React.JSX.Element {
         activeId++;
         // Surface Firestore rule denials in the UI instead of leaving an uncaught listener error in DevTools.
         setDivision(null);
+        setLedDivisions([]);
         setPlayers([]);
         const isPermissionDenied = snapshotError.code === "permission-denied";
         setPageError(
@@ -667,7 +751,7 @@ export default function AdminPage(): React.JSX.Element {
       activeId++;
       unsubscribe();
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, preferredDivisionId, selectionReady]);
 
   // ---- Division creation -------------------------------------------------
   const createDivisionAction = useAsyncAction(
@@ -1879,6 +1963,29 @@ export default function AdminPage(): React.JSX.Element {
         <div style={styles.adminHeader}>
           <div style={styles.headerTitleGroup}>
             <h1 style={styles.pageTitle}>Division admin</h1>
+            {division && !pageLoading && ledDivisions.length > 1 ? (
+              <div style={styles.headerSeason}>
+                <label htmlFor="admin-division" style={styles.headerSeasonLabel}>
+                  Division
+                </label>
+                <select
+                  id="admin-division"
+                  style={styles.headerSelect}
+                  value={division.id}
+                  onChange={(e) => {
+                    // Save any typed-but-unsaved level choice before the page switches over.
+                    flushDraftLevels();
+                    onSelectDivision(e.target.value);
+                  }}
+                >
+                  {ledDivisions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
             {division && !pageLoading ? (
               <div style={styles.headerSeason}>
                 <label htmlFor="admin-season" style={styles.headerSeasonLabel}>
@@ -1891,6 +1998,7 @@ export default function AdminPage(): React.JSX.Element {
                   onChange={(e) => {
                     flushDraftLevels();
                     setAdminSeasonId(e.target.value);
+                    onSeasonChange(e.target.value);
                   }}
                 >
                   {seasonOptions.map((season) => (
