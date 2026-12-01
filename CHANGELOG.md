@@ -15,6 +15,9 @@
 
 No data migration is needed: until now the server kept at most one rostered membership per player per season, and that is still within the new limit.
 
+### Security
+- Cleared the advisories that failed the dependency audit in CI. `next` and `eslint-config-next` move from 16.4.1 to 16.4.6, a patch release within 16.4. Root overrides raise `cross-spawn` 7 to `^7.1.0` (GHSA-ghv9-86vm-4v8m, critical), `glob` 14 to `^14.0.6`, `node-forge` to `>=1.4.3`, and `fast-xml-parser` to `>=5.12.0`.
+
 ## [1.3.1] — 2026-11-03
 
 ### Added
