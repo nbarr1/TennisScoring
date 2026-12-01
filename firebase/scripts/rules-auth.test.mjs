@@ -3,6 +3,7 @@
 // rules-smoke.mjs only proves that signed-out requests are denied. These cases cover
 // what a signed-in participant may and may not do to a match, which is where the
 // rules have to stop one player from settling a result without the other.
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import {
@@ -790,5 +791,109 @@ describe('leader authority', () => {
     await assertSucceeds(updateDoc(division, { name: 'Renamed', updatedAt: 2 }));
     await assertFails(updateDoc(division, { leaderIds: ['leader', 'outsider'] }));
     await assertFails(updateDoc(division, { playerIds: ['p1', 'p2', 'leader', 'outsider'] }));
+  });
+});
+
+// Who sees which divisions. App developers see every division, active or not, with its
+// roster, levels, memberships, and standings, whatever they lead or play in. Division
+// leaders see the divisions they lead and the ones they play in. Players see the divisions
+// they play in now or played in during an earlier season: a past season's membership keeps
+// them in the division's playerIds until a leader takes them off every season's roster.
+describe('division visibility by role', () => {
+  beforeEach(async () => {
+    await seed(async (db) => {
+      // divB: led by `outsider`; nobody from divA plays in it.
+      await setDoc(doc(db, 'divisions', 'divB'), {
+        name: 'B',
+        inviteCode: 'BCDEFGHJ',
+        leaderIds: ['outsider'],
+        playerIds: ['outsider'],
+      });
+      // divC: `leader` plays here without leading it, and `p2` played here last season.
+      // Its users docs point at divA, as an account has one active division.
+      await setDoc(doc(db, 'divisions', 'divC'), {
+        name: 'C (inactive)',
+        inviteCode: 'CDEFGHJK',
+        leaderIds: ['cLeader'],
+        playerIds: ['cLeader', 'leader', 'p2'],
+      });
+      await setDoc(doc(db, 'divisions', 'divC', 'memberships', 'spring-2025_p2'), {
+        userId: 'p2',
+        seasonId: 'spring-2025',
+        status: 'active',
+      });
+      await setDoc(doc(db, 'divisions', 'divC', 'levels', 'lvl'), { seasonId: 'spring-2025' });
+      await setDoc(doc(db, 'divisions', 'divC', 'rankings', 'p2'), { userId: 'p2' });
+      // divD: `p1` was on it once and a leader took them off every season's roster.
+      await setDoc(doc(db, 'divisions', 'divD'), {
+        name: 'D',
+        inviteCode: 'DEFGHJKL',
+        leaderIds: ['dLeader'],
+        playerIds: ['dLeader'],
+      });
+      await setDoc(doc(db, 'divisions', 'divD', 'memberships', 'fall-2025_p1'), {
+        userId: 'p1',
+        seasonId: 'fall-2025',
+        status: 'removed',
+      });
+      for (const [id, role, divisionId] of [
+        ['dev', 'app_developer', null],
+        ['cLeader', 'division_leader', 'divC'],
+        ['dLeader', 'division_leader', 'divD'],
+      ]) {
+        await setDoc(doc(db, 'users', id), { id, displayName: id, role, divisionId });
+      }
+    });
+  });
+
+  it('lets an app developer list every division and read any one in full', async () => {
+    const dev = as('dev');
+    const all = await assertSucceeds(getDocs(collection(dev, 'divisions')));
+    assert.deepEqual(all.docs.map((d) => d.id).sort(), ['divA', 'divB', 'divC', 'divD']);
+    await assertSucceeds(getDoc(doc(dev, 'divisions', 'divC')));
+    await assertSucceeds(getDocs(collection(dev, 'divisions', 'divC', 'memberships')));
+    await assertSucceeds(getDocs(collection(dev, 'divisions', 'divC', 'levels')));
+    await assertSucceeds(getDocs(collection(dev, 'divisions', 'divC', 'rankings')));
+    await assertSucceeds(getDocs(query(collection(dev, 'users'), where('divisionId', '==', 'divC'))));
+    await assertSucceeds(getDoc(doc(dev, 'users', 'p2')));
+  });
+
+  it('lets a division leader see the divisions they lead and play in, and no others', async () => {
+    const leader = as('leader');
+    await assertSucceeds(getDoc(doc(leader, 'divisions', DIVISION)));
+    await assertSucceeds(getDoc(doc(leader, 'divisions', 'divC')));
+    await assertSucceeds(getDocs(collection(leader, 'divisions', 'divC', 'memberships')));
+    await assertFails(getDoc(doc(leader, 'divisions', 'divB')));
+    await assertFails(getDocs(collection(leader, 'divisions', 'divB', 'memberships')));
+    await assertFails(getDocs(collection(leader, 'divisions')));
+    await assertSucceeds(
+      getDocs(query(collection(leader, 'divisions'), where('leaderIds', 'array-contains', 'leader'))),
+    );
+    await assertSucceeds(
+      getDocs(query(collection(leader, 'divisions'), where('playerIds', 'array-contains', 'leader'))),
+    );
+    // Playing in divC does not make them its leader: its players' private docs stay closed.
+    await assertFails(getDoc(doc(leader, 'users', 'cLeader')));
+  });
+
+  it("lets a player see their current division and a past season's, and no others", async () => {
+    const p2 = as('p2');
+    await assertSucceeds(getDoc(doc(p2, 'divisions', DIVISION)));
+    await assertSucceeds(getDoc(doc(p2, 'divisions', 'divC')));
+    await assertSucceeds(getDocs(collection(p2, 'divisions', 'divC', 'memberships')));
+    await assertSucceeds(getDocs(collection(p2, 'divisions', 'divC', 'levels')));
+    await assertSucceeds(getDocs(collection(p2, 'divisions', 'divC', 'rankings')));
+    await assertFails(getDoc(doc(p2, 'divisions', 'divB')));
+    await assertFails(getDocs(collection(p2, 'divisions', 'divB', 'rankings')));
+    await assertFails(getDocs(collection(p2, 'divisions')));
+    await assertSucceeds(
+      getDocs(query(collection(p2, 'divisions'), where('playerIds', 'array-contains', 'p2'))),
+    );
+  });
+
+  it('closes a division to a player a leader took off every season of it', async () => {
+    const p1 = as('p1');
+    await assertFails(getDoc(doc(p1, 'divisions', 'divD')));
+    await assertFails(getDocs(collection(p1, 'divisions', 'divD', 'memberships')));
   });
 });

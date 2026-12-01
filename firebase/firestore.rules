@@ -252,10 +252,23 @@ service cloud.firestore {
         return ['name', 'inviteCode', 'leaderIds', 'playerIds', 'createdAt', 'updatedAt'];
       }
 
-      allow read: if isAuth() && (
+      // Who sees a division: app developers and admins see every one; anyone else sees
+      // the divisions they lead or play in, now or in an earlier season (a past season's
+      // membership keeps them in playerIds until they are taken off every season), plus
+      // their own active division.
+      allow get: if isAuth() && (
         isAdmin() ||
         isDivisionAffiliated(divisionId) ||
         isDivisionRosterMember(divisionId)
+      );
+      // A query can only be allowed by a condition on the documents it returns, so the
+      // roster check reads them directly. The get() checks above cannot run for a list
+      // request, which denied every leaderIds or playerIds query a leader or player ran:
+      // the web Admin page, the division switchers, and the mobile app's division lookup.
+      allow list: if isAuth() && (
+        isAdmin() ||
+        request.auth.uid in resource.data.get('leaderIds', []) ||
+        request.auth.uid in resource.data.get('playerIds', [])
       );
       // Regular division creation goes through the createDivision Cloud Function.
       // App developers may still create division documents directly for maintenance.

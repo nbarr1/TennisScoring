@@ -3,11 +3,37 @@ import {
   defaultSeasonOptions,
   formatDivisionLevelName,
   formatSeasonName,
+  parseSeasonId,
   seasonId,
+  seasonOptionsWithData,
   toCsv,
 } from '../..';
 
 describe('division season helpers', () => {
+  it('reads season ids and rejects anything else', () => {
+    expect(parseSeasonId('fall-2023')).toEqual({ id: 'fall-2023', year: 2023, half: 'fall', name: 'Fall 2023' });
+    expect(parseSeasonId('summer-2023')).toBeNull();
+    expect(parseSeasonId('fall-23')).toBeNull();
+    expect(parseSeasonId(undefined)).toBeNull();
+  });
+
+  it('adds every season a division holds data for to the default window, oldest first', () => {
+    const ids = seasonOptionsWithData(
+      ['fall-2026', 'spring-2022', 'fall-2022', 'not-a-season', 'spring-2022', 7],
+      new Date('2026-05-13T00:00:00Z'),
+    ).map((s) => s.id);
+    expect(ids).toEqual([
+      'spring-2022',
+      'fall-2022',
+      'spring-2025',
+      'fall-2025',
+      'spring-2026',
+      'fall-2026',
+      'spring-2027',
+      'fall-2027',
+    ]);
+  });
+
   it('formats canonical Spring/Fall season identifiers and labels', () => {
     expect(seasonId(2026, 'spring')).toBe('spring-2026');
     expect(formatSeasonName(2026, 'fall')).toBe('Fall 2026');
