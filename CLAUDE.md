@@ -34,6 +34,7 @@ pnpm check:firebase-rules    # Static guard against dangerous Firestore/Storage 
 pnpm check:mobile-codegen    # Run RN codegen over every autolinked native module (catches EAS-only failures)
 pnpm backfill:season-level   # One-off script: backfill division season/level data in Firestore
 pnpm backfill:profiles       # One-off script: backfill missing profiles/{uid} docs
+pnpm demo:seed               # Seed, reset (--reset), or remove (--remove) the sandbox demo league; dry run without --write (docs/demo-league.md)
 ```
 
 ### Native mobile (run from root, after `pnpm install`)
