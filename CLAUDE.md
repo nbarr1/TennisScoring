@@ -390,7 +390,7 @@ Consequences worth knowing before changing this code:
 
 ### Web admin page structure
 
-`/admin` scopes everything to one **page-level season** chosen in the header; changing it resets the roster's filter, search, and selection. Three tabs render one panel at a time:
+`/admin` scopes everything to one **page-level season** chosen in the header; changing it resets the roster's filter, search, and selection. An account that leads two or more divisions also gets a **Division** picker there. It lives in the `AdminRoute` wrapper, which keys `AdminPage` by the chosen division id, so switching remounts the page and no roster selection, pending write, draft, or scheduler choice can carry into another division; only the season is passed across. The choice is remembered per account in `localStorage` (`admin-division:<uid>`), and a remembered division the account no longer leads falls back to the first by name. Three tabs render one panel at a time:
 
 - **Roster** (default) — the players grid (checkbox · Player · Email · Status · Division · remove) plus everything needed to add and assign players: search, filter chips per division level, inline per-row division `<select>` that writes immediately, bulk assign, the inline Add player panel, and the Import roster modal. Clicking a player's name opens the detail panel that carries the historic-match linking, contact update, and undo tooling.
 - **Divisions** — the season's division levels as cards, plus the level editor.
