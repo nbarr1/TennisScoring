@@ -118,6 +118,39 @@ export function defaultSeasonOptions(
   );
 }
 
+/** Reads a `spring-2026`-style season id, or `null` for anything else. */
+export function parseSeasonId(
+  id: unknown,
+): Pick<Season, 'id' | 'year' | 'half' | 'name'> | null {
+  if (typeof id !== 'string') return null;
+  const match = /^(spring|fall)-(\d{4})$/.exec(id);
+  if (!match) return null;
+  const year = Number(match[2]);
+  const half = match[1] as SeasonHalf;
+  return { id, year, half, name: formatSeasonName(year, half) };
+}
+
+/**
+ * The seasons an admin season picker offers: the default window around
+ * `baseDate`, plus every season a division holds data for (levels or
+ * memberships), however old. Without the extra seasons, a division that ran
+ * three years ago had no way to show its roster. Oldest first; ids that are
+ * not season ids are ignored.
+ */
+export function seasonOptionsWithData(
+  seasonIds: Iterable<unknown>,
+  baseDate = new Date(),
+): Array<Pick<Season, 'id' | 'year' | 'half' | 'name'>> {
+  const byId = new Map(defaultSeasonOptions(baseDate).map((season) => [season.id, season] as const));
+  for (const id of seasonIds) {
+    const season = parseSeasonId(id);
+    if (season && !byId.has(season.id)) byId.set(season.id, season);
+  }
+  return [...byId.values()].sort(
+    (a, b) => a.year - b.year || SEASON_HALVES.indexOf(a.half) - SEASON_HALVES.indexOf(b.half),
+  );
+}
+
 export function formatDivisionLevelName(
   skillLevel: DivisionSkillLevel,
   matchType: DivisionMatchType,

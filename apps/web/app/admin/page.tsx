@@ -38,7 +38,6 @@ import {
 import {
   DIVISION_MATCH_TYPES,
   currentSeasonForDate,
-  defaultSeasonOptions,
   divisionLevelMatchType,
   formatDivisionLevelName,
   levelIdsByMatchType,
@@ -52,8 +51,11 @@ import {
   type User,
   type RoundRobinMatchup,
   type MessageReport,
+  isAdminRole,
   isPrivilegedRole,
   isFailure,
+  parseSeasonId,
+  seasonOptionsWithData,
   mapWithConcurrency,
   parseRosterPaste,
   isMatchParticipant,
@@ -124,8 +126,22 @@ function writeStoredAdminDivision(uid: string, divisionId: string) {
   }
 }
 
-/** A division the signed-in account leads, as the header's division picker lists it. */
-type LedDivisionOption = { id: string; name: string };
+/**
+ * A division the header's picker lists, and how the signed-in account relates to it. A
+ * division leader is offered the divisions they lead. An app developer (or admin) is offered
+ * every division, active or not, whatever they lead or play in.
+ */
+type AdminDivisionRelation = "leader" | "player" | "other";
+type AdminDivisionOption = { id: string; name: string; relation: AdminDivisionRelation };
+
+const DIVISION_GROUP_LABELS: Record<AdminDivisionRelation, string> = {
+  leader: "Divisions you lead",
+  player: "Divisions you play in",
+  other: "Other divisions",
+};
+
+/** The signed-in account's role and active division, read once by the access gate. */
+type AdminViewer = { role: string | null; divisionId: string | null };
 
 /*
  * A leader can run more than one division. The picker lives above the page so that choosing
@@ -182,8 +198,12 @@ function AdminPage({
   const router = useRouter();
   const announce = useAnnounce();
   const [division, setDivision] = useState<Division | null>(null);
-  // Every division this account leads. The header shows a picker only when there are two or more.
-  const [ledDivisions, setLedDivisions] = useState<LedDivisionOption[]>([]);
+  // The divisions the header's picker offers: the ones this account leads, or every division
+  // for an app developer. The picker shows only when there are two or more.
+  const [divisionOptions, setDivisionOptions] = useState<AdminDivisionOption[]>([]);
+  // Set by the access gate. The division listener waits for it, because the role decides
+  // which divisions it lists.
+  const [viewer, setViewer] = useState<AdminViewer | null>(null);
   const [players, setPlayers] = useState<User[]>([]);
   const [needsMergeForUserId, setNeedsMergeForUserId] = useState<string | null>(
     null,
@@ -216,7 +236,6 @@ function AdminPage({
   const [repairMessage, setRepairMessage] = useState("");
   const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
   const currentSeason = currentSeasonForDate();
-  const seasonOptions = defaultSeasonOptions();
   const {
     levels: divisionLevels,
     loading: loadingDivisionLevels,
@@ -229,8 +248,10 @@ function AdminPage({
   const [levelFormOpen, setLevelFormOpen] = useState(false);
   const [levelMessage, setLevelMessage] = useState("");
   // The season is page-level context: every panel (roster, levels, scheduler, exports) reads it.
+  // Any season id carries over from the previous division, even one outside the default
+  // window, since an older season's data may exist here too.
   const [adminSeasonId, setAdminSeasonId] = useState(
-    () => seasonOptions.find((season) => season.id === initialSeasonId)?.id ?? currentSeason.id,
+    () => parseSeasonId(initialSeasonId)?.id ?? currentSeason.id,
   );
   const [viewAsUser, setViewAsUser] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>("roster");
@@ -293,8 +314,14 @@ function AdminPage({
     tools: null,
   });
 
-  // `seasonOptions`/`currentSeason` are rebuilt every render, so this stays a plain lookup
-  // rather than a memo whose dependencies could never be stable.
+  // The default window of seasons plus every season this division holds levels or roster
+  // memberships for, so an older season's roster stays reachable, plus the selected season.
+  const seasonOptions = useMemo(() => {
+    const ids: string[] = [adminSeasonId];
+    divisionLevels.forEach((level) => ids.push(level.seasonId));
+    rosteredSeasonsByUserId.forEach((seasons) => seasons.forEach((id) => ids.push(id)));
+    return seasonOptionsWithData(ids);
+  }, [adminSeasonId, divisionLevels, rosteredSeasonsByUserId]);
   const adminSeason =
     seasonOptions.find((season) => season.id === adminSeasonId) ?? currentSeason;
   const levelNameById = useMemo(
@@ -564,12 +591,20 @@ function AdminPage({
           router.replace('/dashboard');
           return;
         }
+        const divisionId = snap.data()?.divisionId;
+        setViewer({
+          role,
+          divisionId: typeof divisionId === "string" && divisionId.trim() ? divisionId : null,
+        });
         setAccessChecked(true);
       })
       .catch(() => {
         // The role read failing is not a reason to lock a leader out: the Firestore rules
-        // still decide what loads, and any denial is reported below.
-        if (!cancelled) setAccessChecked(true);
+        // still decide what loads, and any denial is reported below. Without a role the
+        // page lists only the divisions this account leads.
+        if (cancelled) return;
+        setViewer({ role: null, divisionId: null });
+        setAccessChecked(true);
       });
     return () => {
       cancelled = true;
@@ -607,39 +642,57 @@ function AdminPage({
   useEffect(() => {
     if (!firebaseUser) {
       setDivision(null);
-      setLedDivisions([]);
+      setDivisionOptions([]);
       setPlayers([]);
       setLoading(false);
       setPageError("");
       return;
     }
     // Wait for the remembered division to be read, so a multi-division leader's page never
-    // starts loading one division's roster only to replace it with another's.
-    if (!selectionReady) return;
-    const leaderQuery = query(
-      divisionsCol(),
-      where("leaderIds", "array-contains", firebaseUser.uid),
-    );
+    // starts loading one division's roster only to replace it with another's. Wait for the
+    // role too: it decides which divisions are listed.
+    if (!selectionReady || !viewer) return;
+    const uid = firebaseUser.uid;
+    // App developers (and admins) see every division, active or not, whether or not they lead
+    // or play in it; the rules' isAdmin() lets them read all of them. Everyone else lists the
+    // divisions they lead, which are the only ones the admin callables let them manage.
+    const seesAllDivisions = isAdminRole(viewer.role);
+    const divisionsQuery = seesAllDivisions
+      ? query(divisionsCol())
+      : query(divisionsCol(), where("leaderIds", "array-contains", uid));
     let activeId = 0;
     // undefined = not yet resolved; distinguishes "first resolution" from "resolved to no division".
     let previousDivisionId: string | null | undefined;
 
     const unsubscribe = onSnapshot(
-      leaderQuery,
-      async (leaderSnap) => {
+      divisionsQuery,
+      async (divisionsSnap) => {
         // Prevent older async snapshot work from overwriting state after a newer snapshot arrives.
         const currentId = ++activeId;
         let div: Division | null = null;
 
-        if (!leaderSnap.empty) {
-          const led = leaderSnap.docs
+        if (!divisionsSnap.empty) {
+          const listed = divisionsSnap.docs
             .map((d) => ({ id: d.id, ...(d.data() as Omit<Division, "id">) }))
             .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
-          setLedDivisions(led.map((d) => ({ id: d.id, name: d.name || "Untitled division" })));
-          // The chosen division when this account still leads it, otherwise the first by name.
-          div = led.find((d) => d.id === preferredDivisionId) ?? led[0];
+          const relationOf = (d: Division): AdminDivisionRelation =>
+            (d.leaderIds ?? []).includes(uid)
+              ? "leader"
+              : (d.playerIds ?? []).includes(uid) || d.id === viewer.divisionId
+                ? "player"
+                : "other";
+          setDivisionOptions(
+            listed.map((d) => ({ id: d.id, name: d.name || "Untitled division", relation: relationOf(d) })),
+          );
+          // The chosen division when this account may still open it; otherwise one it leads,
+          // then its own active division, then the first by name.
+          div =
+            listed.find((d) => d.id === preferredDivisionId) ??
+            listed.find((d) => relationOf(d) === "leader") ??
+            listed.find((d) => d.id === viewer.divisionId) ??
+            listed[0];
         } else {
-          setLedDivisions([]);
+          setDivisionOptions([]);
           const profileSnap = await getDoc(userDoc(firebaseUser.uid));
           const profileDivisionId = profileSnap.data()?.divisionId;
           if (typeof profileDivisionId === "string" && profileDivisionId.trim()) {
@@ -732,7 +785,7 @@ function AdminPage({
         activeId++;
         // Surface Firestore rule denials in the UI instead of leaving an uncaught listener error in DevTools.
         setDivision(null);
-        setLedDivisions([]);
+        setDivisionOptions([]);
         setPlayers([]);
         const isPermissionDenied = snapshotError.code === "permission-denied";
         setPageError(
@@ -751,7 +804,7 @@ function AdminPage({
       activeId++;
       unsubscribe();
     };
-  }, [firebaseUser, preferredDivisionId, selectionReady]);
+  }, [firebaseUser, preferredDivisionId, selectionReady, viewer]);
 
   // ---- Division creation -------------------------------------------------
   const createDivisionAction = useAsyncAction(
@@ -1943,6 +1996,14 @@ function AdminPage({
   const toolsAttentionCount =
     messageReports.length + reportsAwaitingResolution.length + appealsAwaitingDecision.length;
   const pageLoading = loading || !accessChecked;
+  // A leader's list is one group and renders as before; an app developer's is grouped by
+  // how they relate to each division, so the ones they run stay at the top.
+  const divisionPickerGroups = (["leader", "player", "other"] as const)
+    .map((relation) => ({
+      relation,
+      options: divisionOptions.filter((option) => option.relation === relation),
+    }))
+    .filter((group) => group.options.length > 0);
   // Counted only once the roster snapshots have landed; before that everyone reads as unassigned.
   const knownUnassignedCount = rosterReady && !rosterLoadError ? unassignedCount : 0;
   const showAttention =
@@ -1963,7 +2024,7 @@ function AdminPage({
         <div style={styles.adminHeader}>
           <div style={styles.headerTitleGroup}>
             <h1 style={styles.pageTitle}>Division admin</h1>
-            {division && !pageLoading && ledDivisions.length > 1 ? (
+            {division && !pageLoading && divisionOptions.length > 1 ? (
               <div style={styles.headerSeason}>
                 <label htmlFor="admin-division" style={styles.headerSeasonLabel}>
                   Division
@@ -1978,11 +2039,21 @@ function AdminPage({
                     onSelectDivision(e.target.value);
                   }}
                 >
-                  {ledDivisions.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.name}
-                    </option>
-                  ))}
+                  {divisionPickerGroups.length === 1
+                    ? divisionPickerGroups[0].options.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.name}
+                        </option>
+                      ))
+                    : divisionPickerGroups.map((group) => (
+                        <optgroup key={group.relation} label={DIVISION_GROUP_LABELS[group.relation]}>
+                          {group.options.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
                 </select>
               </div>
             ) : null}
