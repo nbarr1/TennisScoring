@@ -75,6 +75,7 @@ export const FormField = forwardRef<TextInput, FormFieldProps>(
     useEffect(() => {
       if (focused && error && Platform.OS === "ios") announce(error);
       // Only a change of error text should speak, not a focus change.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [error]);
 
     return (
@@ -159,6 +160,7 @@ export function FormErrorSummary({ errors }: { errors: string[] }) {
       `${errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix. ${errors.join(". ")}`,
     );
     // `key` stands in for `errors`, which is a new array on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   if (!errors.length) return null;
   return (

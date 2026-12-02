@@ -103,6 +103,7 @@ export function PlayerSlotPicker({
     };
     // excludeKey stands in for excludeIds so a new array identity each render
     // does not restart the search; `attempt` re-runs it after a failure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchText, divisionId, selected, excludeKey, attempt]);
 
   if (selected) {

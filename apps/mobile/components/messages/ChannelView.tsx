@@ -144,6 +144,7 @@ export function useDirectChannelNames(
       cancelled = true;
     };
     // `names` is read only to skip ids already fetched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   return (channel: Channel) => {

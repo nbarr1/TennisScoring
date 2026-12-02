@@ -229,6 +229,9 @@ function TipOverlay({
         useNativeDriver: true,
       }),
     ]).start(() => onDismiss());
+    // Runs once per tip: a new onDismiss identity must not restart the fade, and
+    // opacity is a ref-held Animated.Value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tip]);
 
   if (!tip) return null;

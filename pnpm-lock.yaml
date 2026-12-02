@@ -48,6 +48,9 @@ importers:
 
   .:
     devDependencies:
+      '@next/eslint-plugin-next':
+        specifier: 16.4.6
+        version: 16.4.6(eslint@10.9.0)
       '@types/node':
         specifier: ^26.2.0
         version: 26.2.0
@@ -60,6 +63,9 @@ importers:
       eslint:
         specifier: ^10.9.0
         version: 10.9.0
+      eslint-plugin-react-hooks:
+        specifier: ^7.1.1
+        version: 7.1.1(eslint@10.9.0)
       firebase-admin:
         specifier: ^14.3.0
         version: 14.3.0(@firebase/app-compat@0.5.17)(@firebase/app@0.16.1)(encoding@0.1.13)

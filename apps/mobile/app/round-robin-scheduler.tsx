@@ -119,6 +119,9 @@ function SchedulerBody({ onRetry }: { onRetry: () => void }) {
     if (!levelsForSeason.some((l) => l.id === divisionLevelId)) {
       setDivisionLevelId(levelsForSeason[0].id);
     }
+    // Re-pick only when the season or the levels change; levelsForSeason is
+    // derived from both, and the user's own pick must not re-trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seasonId, divisionLevels]);
 
   // Schedulers want active players only (the hook's default), not the waitlist.

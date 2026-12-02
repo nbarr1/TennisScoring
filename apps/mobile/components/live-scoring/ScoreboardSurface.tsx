@@ -198,6 +198,9 @@ function ScoreboardSurfaceView({
       useNativeDriver: true,
     }).start();
     return undefined;
+    // One flash per landed point, keyed on its sequence number; flash is a
+    // ref-held pair of Animated.Values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastPoint?.seq]);
 
   const tone: MatchMomentTone = live ? moment.tone : "live";
