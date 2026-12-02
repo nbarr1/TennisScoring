@@ -50,3 +50,13 @@ The script seeds the season that is current on the day it runs (`currentSeasonFo
 ## Keeping the accounts safe
 
 Anyone with a demo password has a verified account on the live site, which skips the sign-up domain check. Share the passwords only with the people running a tour, rotate them afterward with `--rotate-passwords`, and remove the demo league when it's no longer needed.
+
+Rotating a password also revokes the account's existing sessions, so whoever held the old password is signed out.
+
+The Cloud Functions treat both accounts as demo accounts, by their `demo-` uid prefix and by the `demo: true` custom claim the script sets, and keep them inside the demo league:
+
+- They can't create divisions, send invites, add players by email, or send feedback.
+- They can't join another division with its code, and a real account can't join the demo league with its code, since the demo leader could then read that account's private details.
+- Matches the demo leader records on behalf of players send no email, because a placeholder added during a tour can carry any address.
+
+Adding placeholders and assigning levels during a tour still works.

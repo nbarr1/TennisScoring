@@ -306,7 +306,7 @@ export default function FeedbackScreen() {
       <View style={styles.contextCard}>
         <Text style={styles.contextTitle}>Sent with your message</Text>
         <Text style={styles.contextText}>
-          Your name and email, so we can follow up
+          Your account, kept private to the league's organizers
         </Text>
         <Text style={styles.contextText}>
           Device: {Platform.OS === "ios" ? "iOS" : Platform.OS === "android" ? "Android" : Platform.OS}

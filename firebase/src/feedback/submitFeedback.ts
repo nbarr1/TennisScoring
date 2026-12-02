@@ -5,6 +5,7 @@ import { logger } from 'firebase-functions/v2';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { createHash } from 'node:crypto';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
+import { assertNotDemoAccount } from '../auth/demoAccount';
 
 if (!getApps().length) initializeApp();
 
@@ -135,10 +136,6 @@ function normalizeLabels(labels: unknown): string[] {
   ).slice(0, MAX_LABELS);
 }
 
-function hashedUid(uid: string): string {
-  return createHash('sha256').update(uid).digest('hex');
-}
-
 function metadataAllowsContact(metadata: unknown): boolean {
   return !!(
     metadata &&
@@ -148,39 +145,85 @@ function metadataAllowsContact(metadata: unknown): boolean {
   );
 }
 
-function formatMetadata(metadata: unknown, uid?: string): string {
-  const lines = ['---', 'Submitted via Firebase Functions.'];
-  const allowContact = metadataAllowsContact(metadata);
-  if (uid) lines.push('Firebase Auth UID hash: ' + hashedUid(uid));
+/**
+ * The only metadata keys that reach the GitHub issue. Everything else the
+ * client sends (its user id, email, display name, division, and free-form
+ * screen context) stays in the server-only `feedback/{id}` record, which the
+ * issue names by id. An allow-list rather than a deny-list, so a key a client
+ * adds later can't leak into an issue by default.
+ */
+export const ISSUE_METADATA_KEYS = [
+  'source',
+  'path',
+  'page',
+  'screen',
+  'platform',
+  'userAgent',
+  'appVersion',
+  'nativeAppVersion',
+  'nativeBuildVersion',
+  'allowContact',
+] as const;
 
-  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-    const entries = Object.entries(metadata as Record<string, unknown>)
-      .filter(([, value]) => value !== undefined && value !== null)
-      .slice(0, 20)
-      .map(([key, value]) => {
-        const safeKey = truncate(key.trim(), 80);
-        if (!allowContact && ['userId', 'userEmail', 'userDisplayName'].includes(safeKey)) {
-          return undefined;
-        }
-        const serialized = typeof value === 'string' ? value : JSON.stringify(value);
-        return `- ${safeKey}: ${truncate(serialized, MAX_METADATA_LENGTH)}`;
-      });
+function metadataRecord(metadata: unknown): Record<string, unknown> {
+  return metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? (metadata as Record<string, unknown>)
+    : {};
+}
 
-    const safeEntries = entries.filter((entry): entry is string => entry !== undefined);
-    if (safeEntries.length) {
-      lines.push('', 'Metadata:', ...safeEntries);
-    }
-  }
+function stringField(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key];
+  return typeof value === 'string' && value.trim() ? truncate(value.trim(), MAX_METADATA_LENGTH) : null;
+}
 
+export function formatMetadata(metadata: unknown, feedbackId: string): string {
+  const record = metadataRecord(metadata);
+  const lines = ['---', 'Submitted via Firebase Functions.', `Feedback reference: ${feedbackId}`];
+  const entries = ISSUE_METADATA_KEYS.flatMap((key) => {
+    const value = record[key];
+    if (value === undefined || value === null) return [];
+    const serialized = typeof value === 'string' ? value : JSON.stringify(value);
+    return [`- ${key}: ${truncate(serialized, MAX_METADATA_LENGTH)}`];
+  });
+  if (entries.length) lines.push('', 'Metadata:', ...entries);
   return lines.join('\n');
 }
 
-function buildIssueBody(body: string, metadata: unknown, uid?: string): string {
-  return `${truncate(body, MAX_BODY_LENGTH)}\n\n${formatMetadata(metadata, uid)}`;
+function buildIssueBody(body: string, metadata: unknown, feedbackId: string): string {
+  return `${truncate(body, MAX_BODY_LENGTH)}\n\n${formatMetadata(metadata, feedbackId)}`;
+}
+
+/**
+ * Feedback goes to GitHub as an issue, and a player's note can carry anything
+ * they type. A public repository would publish it, so the function refuses to
+ * post anywhere GitHub doesn't report as private.
+ */
+async function assertPrivateRepository(apiBaseUrl: string, owner: string, repo: string, token: string) {
+  const response = await fetch(
+    `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'tennis-scoring-firebase-functions',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    },
+  );
+  const repository = (await response.json().catch(() => ({}))) as { private?: unknown };
+  if (!response.ok || repository.private !== true) {
+    logger.error('Feedback repository is not private or not readable; refusing to post feedback', {
+      status: response.status,
+      owner,
+      repo,
+    });
+    throw new HttpsError('failed-precondition', 'Feedback is not available right now. Please try again later.');
+  }
 }
 
 export const submitFeedback = onCall(callableOptions, async (request): Promise<SubmitFeedbackResult> => {
   assertVerifiedEmail(request.auth);
+  assertNotDemoAccount(request.auth, 'send feedback');
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'You must be signed in to submit feedback.');
   }
@@ -208,6 +251,27 @@ export const submitFeedback = onCall(callableOptions, async (request): Promise<S
   }
 
   const apiBaseUrl = githubApiUrl.value().replace(/\/+$/, '');
+  await assertPrivateRepository(apiBaseUrl, owner, repo, token);
+
+  // Who sent the feedback, and how to reach them when they allowed it, stays in
+  // Firestore (closed to clients by the rules). The issue names only this id.
+  const record = metadataRecord(data.metadata);
+  const allowContact = metadataAllowsContact(data.metadata);
+  const feedbackRef = db.collection('feedback').doc();
+  await feedbackRef.set({
+    uid: request.auth.uid,
+    allowContact,
+    ...(allowContact
+      ? {
+          email: request.auth.token.email ?? stringField(record, 'userEmail'),
+          displayName: stringField(record, 'userDisplayName') ?? request.auth.token.name ?? null,
+        }
+      : {}),
+    divisionId: stringField(record, 'divisionId'),
+    title,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+
   const response = await fetch(
     `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
     {
@@ -221,7 +285,7 @@ export const submitFeedback = onCall(callableOptions, async (request): Promise<S
       },
       body: JSON.stringify({
         title,
-        body: buildIssueBody(body, data.metadata, request.auth.uid),
+        body: buildIssueBody(body, data.metadata, feedbackRef.id),
         labels: normalizeLabels(data.labels),
       }),
     },
@@ -240,6 +304,8 @@ export const submitFeedback = onCall(callableOptions, async (request): Promise<S
     logger.error('GitHub issue creation returned an unexpected payload', responseBody);
     throw new HttpsError('internal', 'Feedback was submitted but GitHub returned an unexpected response.');
   }
+
+  await feedbackRef.set({ issueNumber: responseBody.number }, { merge: true });
 
   return {
     issueNumber: responseBody.number,

@@ -447,8 +447,6 @@ async function main() {
       divisionLevelId: args.divisionLevelId,
       userId,
       displayNameSnapshot: displayName,
-      ...(cleanString(user.email) ? { emailSnapshot: cleanString(user.email) } : {}),
-      ...(cleanString(user.phone) ? { phoneSnapshot: cleanString(user.phone) } : {}),
       role: 'player',
       status: 'active',
       source: existing.exists ? (existing.data().source ?? 'migration') : 'migration',

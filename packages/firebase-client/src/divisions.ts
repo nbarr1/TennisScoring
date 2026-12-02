@@ -8,9 +8,9 @@ import {
   type FirestoreError,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { divisionDoc, divisionLevelsCol, divisionMembershipsCol, divisionMembershipsQuery, divisionsCol, profilesCol } from './collections';
+import { divisionDoc, divisionLevelsCol, divisionMemberContactsCol, divisionMembershipsCol, divisionMembershipsQuery, divisionsCol, profilesCol } from './collections';
 import { functions } from './config';
-import type { CsvExportResult, Division, DivisionLevel, DivisionMembership, DivisionMembershipStatus, DivisionMatchType, DivisionSkillLevel, SeasonHalf, PublicProfile } from '@tennis/shared';
+import type { CsvExportResult, Division, DivisionLevel, DivisionMemberContact, DivisionMembership, DivisionMembershipStatus, DivisionMatchType, DivisionSkillLevel, SeasonHalf, PublicProfile } from '@tennis/shared';
 
 export function useDivisionLevels(
   divisionId: string | null | undefined,
@@ -50,6 +50,48 @@ export function useDivisionLevels(
   return { levels, loading, error };
 }
 
+
+/**
+ * Subscribes to the email and phone of every player rostered in a division, keyed by user id.
+ *
+ * Only the division's leaders and admins can read these, so pass `enabled: false` for anyone
+ * else: the query is denied for them. A failed query reports `error` and an empty map, which
+ * means "contacts unknown", not "nobody has contact details".
+ */
+export function useDivisionMemberContacts(
+  divisionId: string | null | undefined,
+  enabled = true,
+): { contacts: Map<string, DivisionMemberContact>; loading: boolean; error: FirestoreError | null } {
+  const [contacts, setContacts] = useState<Map<string, DivisionMemberContact>>(() => new Map());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<FirestoreError | null>(null);
+
+  useEffect(() => {
+    if (!divisionId || !enabled) {
+      setContacts(new Map());
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    return onSnapshot(
+      divisionMemberContactsCol(divisionId),
+      (snap) => {
+        setContacts(new Map(snap.docs.map((docSnap) => [docSnap.id, { ...docSnap.data(), userId: docSnap.id }])));
+        setError(null);
+        setLoading(false);
+      },
+      (snapshotError) => {
+        setContacts(new Map());
+        setError(snapshotError);
+        setLoading(false);
+      },
+    );
+  }, [divisionId, enabled]);
+
+  return { contacts, loading, error };
+}
 
 /**
  * Subscribes to a season's memberships.

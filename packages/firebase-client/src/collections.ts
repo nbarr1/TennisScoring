@@ -11,7 +11,7 @@ import {
   type QueryConstraint,
 } from 'firebase/firestore';
 import { db } from './config';
-import type { User, PublicProfile, Match, Division, DivisionLevel, DivisionMembership, Channel, Message, MessageReport, PlayerRanking, DoublesTeamRanking, HeadToHead, PlayoffBracket } from '@tennis/shared';
+import type { User, PublicProfile, Match, Division, DivisionLevel, DivisionMembership, DivisionMemberContact, Channel, Message, MessageReport, PlayerRanking, DoublesTeamRanking, HeadToHead, PlayoffBracket } from '@tennis/shared';
 
 // Typed collection helpers
 export const usersCol = () => collection(db, 'users') as CollectionReference<User>;
@@ -62,6 +62,10 @@ export const divisionMembershipsCol = (divisionId: string) =>
 
 export const divisionMembershipDoc = (divisionId: string, membershipId: string) =>
   doc(db, 'divisions', divisionId, 'memberships', membershipId) as DocumentReference<DivisionMembership>;
+
+// Leader-only: rostered players' email and phone (see DivisionMemberContact).
+export const divisionMemberContactsCol = (divisionId: string) =>
+  collection(db, 'divisions', divisionId, 'memberContacts') as CollectionReference<DivisionMemberContact>;
 
 export const matchesCol = () => collection(db, 'matches') as CollectionReference<Match>;
 export const matchDoc = (id: string) => doc(db, 'matches', id) as DocumentReference<Match>;

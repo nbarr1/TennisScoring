@@ -4,7 +4,6 @@ export const dynamic = "force-dynamic";
 
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { IconExternalLink } from "@tabler/icons-react";
 import { AppNav, appNavStyles } from "../shared/AppNav";
 import {
   Button,
@@ -70,13 +69,12 @@ export default function FeedbackPage(): React.JSX.Element {
   const metadata = useMemo(buildMetadata, []);
   const [category, setCategory] = useState<FeedbackCategory>("bug");
   const [message, setMessage] = useState("");
-  const [allowContact, setAllowContact] = useState(true);
+  const [allowContact, setAllowContact] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [messageError, setMessageError] = useState("");
-  const [issueUrl, setIssueUrl] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
-  const [sentWithContact, setSentWithContact] = useState(true);
+  const [sentWithContact, setSentWithContact] = useState(false);
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const successRef = useRef<HTMLHeadingElement>(null);
 
@@ -108,10 +106,9 @@ export default function FeedbackPage(): React.JSX.Element {
     setError("");
     setMessageError("");
     setSubmitted(false);
-    setIssueUrl(null);
 
     try {
-      const result = await submitFeedback({
+      await submitFeedback({
         category,
         message,
         allowContact,
@@ -128,7 +125,6 @@ export default function FeedbackPage(): React.JSX.Element {
       });
       setSentWithContact(allowContact);
       setSubmitted(true);
-      setIssueUrl(result.issueUrl ?? null);
       setMessage("");
     } catch (err) {
       // The message is kept, so nothing typed is lost on a failed send.
@@ -181,16 +177,6 @@ export default function FeedbackPage(): React.JSX.Element {
                 ? "We may contact you if we have questions about it."
                 : "You asked not to be contacted, so we won't follow up about it."}
             </InlineAlert>
-            {issueUrl && (
-              <p style={styles.helper}>
-                It&apos;s tracked as an issue on GitHub:{" "}
-                <a href={issueUrl} target="_blank" rel="noreferrer" className="tl-link" style={styles.link}>
-                  view the issue
-                  <IconExternalLink size={16} aria-hidden="true" style={{ marginLeft: space.xxs }} />
-                  <span className="sr-only"> (opens in a new tab)</span>
-                </a>
-              </p>
-            )}
             <Button
               variant="secondary"
               onClick={() => setSubmitted(false)}
@@ -258,8 +244,9 @@ export default function FeedbackPage(): React.JSX.Element {
             </label>
 
             <div style={styles.contextNote}>
-              Sent with your note: your name, email address, and division, plus this page&apos;s
-              address, your browser, and the app version, to help us reproduce problems.
+              Sent with your note: this page&apos;s address, your browser, and the app version, to
+              help us reproduce problems. Your name and email address go to the league&apos;s
+              organizers only if you tick the box, and are never posted with the report.
             </div>
 
             {error && <InlineAlert tone="error">{error}</InlineAlert>}
@@ -318,12 +305,5 @@ const styles: Record<string, React.CSSProperties> = {
     background: color.surfaceMuted,
     borderRadius: radius.md,
     padding: space.md,
-  },
-  link: {
-    color: color.clubhouseGreen,
-    fontWeight: 600,
-    display: "inline-flex",
-    alignItems: "center",
-    minHeight: target.min,
   },
 };

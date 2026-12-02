@@ -6,6 +6,7 @@ import { isAdminRole } from '@tennis/shared';
 import { publicProfileUpdate, transferPlaceholderRecords } from '../divisions/divisionFunctions';
 import { recalculateRankings } from '../matches/matchFunctions';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
+import { assertNotDemoAccount } from '../auth/demoAccount';
 
 if (!getApps().length) initializeApp();
 
@@ -133,6 +134,7 @@ function inviteLinkForToken(token: string): string {
 
 export const sendInvite = onCall(async (request) => {
   assertVerifiedEmail(request.auth);
+  assertNotDemoAccount(request.auth, 'send invites');
   if (!request.auth) {
     throw new HttpsError(
       'unauthenticated',
