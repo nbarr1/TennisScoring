@@ -1173,4 +1173,138 @@ describe('playoff brackets', () => {
     assert.equal((await readMatch(bracket.slots.r1s0.matchId)).status, 'completed');
     assert.equal((await readBracket(result.bracketId)).status, 'cancelled');
   });
+
+  describe('settling a slot without a result', () => {
+    const resolve = (uid, data) => call('resolvePlayoffSlot', uid, { divisionId: DIVISION, ...data });
+
+    it('records a walkover, cancels the unplayed match, and advances the winner', async () => {
+      await seedPlayers(['p1', 'p2', 'p3', 'p4']);
+      await seedLevel();
+      const result = await publish(['p1', 'p2', 'p3', 'p4']);
+      let bracket = await readBracket(result.bracketId);
+      const semi1Id = bracket.slots.r1s0.matchId;
+
+      await resolve('leader', { bracketId: result.bracketId, round: 1, slot: 0, action: 'walkover', winnerId: 'p4' });
+      bracket = await readBracket(result.bracketId);
+      assert.equal(bracket.slots.r1s0.winnerId, 'p4');
+      assert.equal(bracket.slots.r1s0.walkover, true);
+      assert.equal(bracket.slots.r2s0.player1Id, 'p4');
+      assert.equal((await readMatch(semi1Id)).status, 'cancelled');
+
+      // The other semifinal is played; the final is then created as usual.
+      await win(bracket.slots.r1s1.matchId, 'player1');
+      bracket = await readBracket(result.bracketId);
+      assert.ok(bracket.slots.r2s0.matchId);
+
+      // A walkover in the final crowns the champion.
+      const champion = await resolve('leader', {
+        bracketId: result.bracketId,
+        round: 2,
+        slot: 0,
+        action: 'walkover',
+        winnerId: 'p2',
+      });
+      assert.equal(champion.championId, 'p2');
+      bracket = await readBracket(result.bracketId);
+      assert.equal(bracket.status, 'completed');
+      assert.equal(bracket.championId, 'p2');
+    });
+
+    it('recreates a cancelled or deleted slot match, and the new match advances the bracket', async () => {
+      await seedPlayers(['p1', 'p2']);
+      await seedLevel();
+      const result = await publish(['p1', 'p2']);
+      let bracket = await readBracket(result.bracketId);
+      const oldId = bracket.slots.r1s0.matchId;
+
+      await assert.rejects(
+        resolve('leader', { bracketId: result.bracketId, round: 1, slot: 0, action: 'recreate' }),
+        { code: 'failed-precondition' },
+        'a match that still stands is not replaced',
+      );
+
+      await db.collection('matches').doc(oldId).update({ status: 'cancelled' });
+      const recreated = await resolve('leader', { bracketId: result.bracketId, round: 1, slot: 0, action: 'recreate' });
+      assert.ok(recreated.matchId && recreated.matchId !== oldId);
+      bracket = await readBracket(result.bracketId);
+      assert.equal(bracket.slots.r1s0.matchId, recreated.matchId);
+      const fresh = await readMatch(recreated.matchId);
+      assert.equal(fresh.status, 'scheduled');
+      assert.deepEqual(fresh.playoff, { bracketId: result.bracketId, round: 1, slot: 0, totalRounds: 1 });
+
+      await db.collection('matches').doc(recreated.matchId).delete();
+      const again = await resolve('leader', { bracketId: result.bracketId, round: 1, slot: 0, action: 'recreate' });
+      await win(again.matchId, 'player2');
+      assert.equal((await readBracket(result.bracketId)).championId, 'p2');
+    });
+
+    it('refuses players, strangers as winners, and slots with a reported result', async () => {
+      await seedPlayers(['p1', 'p2']);
+      await seedLevel();
+      const result = await publish(['p1', 'p2']);
+      const place = { bracketId: result.bracketId, round: 1, slot: 0 };
+      await assert.rejects(resolve('p1', { ...place, action: 'walkover', winnerId: 'p1' }), { code: 'permission-denied' });
+      await assert.rejects(resolve('leader', { ...place, action: 'walkover', winnerId: 'p3' }), { code: 'invalid-argument' });
+      const bracket = await readBracket(result.bracketId);
+      await db.collection('matches').doc(bracket.slots.r1s0.matchId).update({ status: 'pending_report' });
+      await assert.rejects(resolve('leader', { ...place, action: 'walkover', winnerId: 'p1' }), {
+        code: 'failed-precondition',
+      });
+    });
+  });
+
+  it('hands a merged placeholder\'s seat to the real account, so its wins still advance the bracket', async () => {
+    await seedPlayers(['p1', 'ph', 'real']);
+    await db.collection('users').doc('ph').set({ isRegistered: false, displayName: 'Placeholder' }, { merge: true });
+    await db.collection('users').doc('real').set({ displayName: 'Real Player' }, { merge: true });
+    await seedLevel();
+    const result = await publish(['p1', 'ph']);
+    const matchId = (await readBracket(result.bracketId)).slots.r1s0.matchId;
+
+    await call('mergeDivisionPlayerRecords', 'leader', { divisionId: DIVISION, sourceUserId: 'ph', targetUserId: 'real' });
+    const bracket = await readBracket(result.bracketId);
+    assert.deepEqual(bracket.seedIds, ['p1', 'real']);
+    assert.equal(bracket.slots.r1s0.player2Id, 'real');
+    assert.equal(bracket.playerNames.real, 'Real Player');
+    assert.equal(bracket.playerNames.ph, undefined);
+    assert.equal((await readMatch(matchId)).player2Id, 'real');
+
+    await win(matchId, 'player2');
+    assert.equal((await readBracket(result.bracketId)).championId, 'real');
+  });
+});
+
+describe('scoreMatchPoint duplicate check', () => {
+  const auth = (uid) => ({ uid, token: { email: `${uid}@example.com`, email_verified: true } });
+  const score = (uid, scorer, pointId) =>
+    functions.scoreMatchPoint.run({ auth: auth(uid), data: { matchId: 'live', scorer, pointId }, rawRequest: {} });
+  const readLive = async () => (await db.collection('matches').doc('live').get()).data();
+
+  it('ignores a resent point after another device scored', async () => {
+    await seedPlayers(['p1', 'p2']);
+    const blank = {
+      sets: [{ setNumber: 0, player1Games: 0, player2Games: 0 }],
+      currentSet: 0,
+      currentGame: { player1: '0', player2: '0' },
+      isTiebreak: false,
+      server: 'player1',
+      serviceSide: 'deuce',
+      player1SetsWon: 0,
+      player2SetsWon: 0,
+    };
+    const seeded = match('p1', 'p2', { status: 'in_progress', liveScore: blank });
+    delete seeded.winner;
+    delete seeded.reportSubmission;
+    delete seeded.completedAt;
+    await db.collection('matches').doc('live').set(seeded);
+    // Device A's point lands but its reply is lost; device B then scores.
+    await score('p1', 'player1', 'a-1');
+    await score('p2', 'player2', 'b-1');
+    // Device A resends its point.
+    await score('p1', 'player1', 'a-1');
+    const live = await readLive();
+    assert.deepEqual(live.liveScore.currentGame, { player1: '15', player2: '15' }, 'a-1 counted once');
+    assert.deepEqual(live.recentPointIds, ['a-1', 'b-1']);
+    assert.equal(live.lastPointId, 'b-1');
+  });
 });

@@ -1,5 +1,6 @@
 import {
   createPlayoffSlots,
+  replacePlayoffPlayer,
   nextPlayoffPlace,
   playoffBracketSize,
   playoffChampion,
@@ -126,5 +127,47 @@ describe('recordPlayoffWinner', () => {
     const before = JSON.stringify(slots);
     recordPlayoffWinner(slots, 2, 1, 0, 'p1');
     expect(JSON.stringify(slots)).toBe(before);
+  });
+});
+
+describe('replacePlayoffPlayer', () => {
+  it('renames a seeded placeholder in the seeds, names, and slots', () => {
+    const created = createPlayoffSlots(['a', 'ph', 'c', 'd']);
+    const bracket = { seedIds: created.seedIds, playerNames: { a: 'A', ph: 'Placeholder', c: 'C', d: 'D' }, slots: created.slots };
+    const replaced = replacePlayoffPlayer(bracket, 'ph', 'real', 'Real Name');
+    expect(replaced).not.toBeNull();
+    expect(replaced!.seedIds).toEqual(['a', 'real', 'c', 'd']);
+    expect(replaced!.playerNames).toEqual({ a: 'A', real: 'Real Name', c: 'C', d: 'D' });
+    const ids = Object.values(replaced!.slots).flatMap((s) => [s.player1Id, s.player2Id]);
+    expect(ids).toContain('real');
+    expect(ids).not.toContain('ph');
+  });
+
+  it('lets the merged player win the slot and advance', () => {
+    const created = createPlayoffSlots(['a', 'b', 'c', 'ph']);
+    const bracket = { seedIds: created.seedIds, playerNames: {}, slots: created.slots };
+    const replaced = replacePlayoffPlayer(bracket, 'ph', 'real')!;
+    const slot = Object.values(replaced.slots).find((s) => s.round === 1 && (s.player1Id === 'real' || s.player2Id === 'real'))!;
+    const advanced = recordPlayoffWinner(replaced.slots, created.totalRounds, 1, slot.slot, 'real');
+    expect(advanced).not.toBeNull();
+    const final = advanced![playoffSlotKey(2, 0)];
+    expect([final.player1Id, final.player2Id]).toContain('real');
+  });
+
+  it('renames a decided winner too', () => {
+    const created = createPlayoffSlots(['ph', 'b', 'c']);
+    // Seed 1 has a bye, so the placeholder is already round 1's winner and in the final.
+    const replaced = replacePlayoffPlayer(
+      { seedIds: created.seedIds, playerNames: { ph: 'P' }, slots: created.slots },
+      'ph',
+      'real',
+    )!;
+    expect(replaced.playerNames).toEqual({ real: 'P' });
+    expect(JSON.stringify(replaced.slots)).not.toContain('"ph"');
+  });
+
+  it('returns null when the bracket does not name the player', () => {
+    const created = createPlayoffSlots(['a', 'b']);
+    expect(replacePlayoffPlayer({ seedIds: created.seedIds, playerNames: {}, slots: created.slots }, 'x', 'y')).toBeNull();
   });
 });

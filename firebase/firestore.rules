@@ -367,8 +367,13 @@ service cloud.firestore {
         request.time.toMillis() >= submission.confirmationDeadline;
     }
 
+    // A playoff match is not the players' to cancel: the bracket advances only
+    // when the slot's match completes, so a cancelled one froze the bracket.
+    // Leaders and admins still cancel through the leader branch, and settle the
+    // slot with the resolvePlayoffSlot callable (walkover or a new match).
     function isCancellationUpdate(existing, incoming, changed) {
-      return incoming.status == 'cancelled' &&
+      return !('playoff' in existing) &&
+        incoming.status == 'cancelled' &&
         (existing.status == 'proposed' || existing.status == 'scheduled' || existing.status == 'in_progress') &&
         changed.hasOnly(['status']);
     }

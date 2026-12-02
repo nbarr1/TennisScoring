@@ -36,9 +36,39 @@ export function canBeMatchTiebreak(index: number, setCount: number): boolean {
   return setCount >= 3 && setCount % 2 === 1 && index === setCount - 1;
 }
 
+/** The most sets a recorded match can be won by: best of five. */
+export const MAX_RECORDED_SETS_TO_WIN = 3;
+
+/**
+ * Whether `winner`-`loser` games is a finished set score.
+ *
+ * A standard set is won 6-0 to 6-4, 7-5, or 7-6 (a tiebreak at 6-6). A
+ * deciding set may instead be an advantage set, won by two games past 6 (8-6,
+ * 12-10). A match of a single set may also be a pro set to 8: 8-0 to 8-6, 9-7,
+ * or 9-8 (a tiebreak at 8-8).
+ */
+export function isValidRecordedSetScore(
+  winner: number,
+  loser: number,
+  options: { decidingSet?: boolean; singleSetMatch?: boolean } = {},
+): boolean {
+  if (winner <= loser) return false;
+  if (winner === 6 && loser <= 4) return true;
+  if (winner === 7 && (loser === 5 || loser === 6)) return true;
+  if (options.decidingSet && winner > 7 && winner - loser === 2) return true;
+  if (options.singleSetMatch) {
+    if (winner === 8 && loser <= 6) return true;
+    if (winner === 9 && (loser === 7 || loser === 8)) return true;
+  }
+  return false;
+}
+
 /**
  * Returns a user-facing message describing why `sets` is not a valid completed
  * match, or `null` when it is. `buildRecordedMatchScore` throws the same message.
+ *
+ * The match is best of one, three, or five: the winner takes at most three
+ * sets and wins the last one, so no set can follow the deciding one.
  */
 export function validateRecordedSets(sets: RecordedSetInput[]): string | null {
   if (sets.length === 0) return 'At least one set is required.';
@@ -46,6 +76,7 @@ export function validateRecordedSets(sets: RecordedSetInput[]): string | null {
   let p1Sets = 0;
   let p2Sets = 0;
   for (const [index, set] of sets.entries()) {
+    const setLabel = `set ${index + 1}`;
     if (set.matchTiebreak) {
       if (index !== sets.length - 1 || p1Sets !== p2Sets || p1Sets === 0) {
         return 'Only the deciding set can be a match tiebreak.';
@@ -62,6 +93,15 @@ export function validateRecordedSets(sets: RecordedSetInput[]): string | null {
       return 'Enter a whole number of games for each set.';
     } else if (set.p1 === set.p2) {
       return 'Each set must have a clear winner. Check the set scores.';
+    } else {
+      const isLast = index === sets.length - 1;
+      const valid = isValidRecordedSetScore(Math.max(set.p1, set.p2), Math.min(set.p1, set.p2), {
+        decidingSet: isLast && p1Sets === p2Sets,
+        singleSetMatch: sets.length === 1,
+      });
+      if (!valid) {
+        return `${setLabel[0].toUpperCase()}${setLabel.slice(1)} isn't a finished set score. A set is won 6-0 to 6-4, 7-5, or 7-6.`;
+      }
     }
     if (set.p1 > set.p2) p1Sets += 1;
     else p2Sets += 1;
@@ -69,6 +109,15 @@ export function validateRecordedSets(sets: RecordedSetInput[]): string | null {
 
   if (p1Sets === p2Sets) {
     return 'The match must have a clear winner. Check the set scores.';
+  }
+  const winnerSets = Math.max(p1Sets, p2Sets);
+  if (winnerSets > MAX_RECORDED_SETS_TO_WIN) {
+    return 'A match is best of five sets at most. Check the set scores.';
+  }
+  const last = sets[sets.length - 1];
+  const lastSetWinnerIsMatchWinner = last.p1 > last.p2 === p1Sets > p2Sets;
+  if (!lastSetWinnerIsMatchWinner) {
+    return 'The match was already decided before the last set. Remove the extra set.';
   }
   return null;
 }

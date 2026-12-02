@@ -103,3 +103,18 @@ export function canRespondToReport(
   if (submitterSide === undefined) return isMatchParticipant(match, userId);
   return sideOfPlayer(match, userId) === opposingSide(submitterSide);
 }
+
+/**
+ * The `matchType` label to write on a new two-player match created in a
+ * division level whose own match type is `levelMatchType`.
+ *
+ * A two-player match is singles by shape. Doubles levels can hold two-player
+ * matches too, but the record callables treat `matchType: 'doubles'` as a
+ * request for a four-player match and validate side rosters the form never
+ * sent, so the label is only written for singles.
+ */
+export function twoPlayerMatchType(
+  levelMatchType: Match['matchType'] | undefined,
+): 'singles' | undefined {
+  return levelMatchType === 'singles' ? 'singles' : undefined;
+}

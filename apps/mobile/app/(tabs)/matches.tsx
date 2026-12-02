@@ -41,10 +41,10 @@ import {
   opposingSide,
   sideDisplayName,
   sideOfPlayer,
+  twoPlayerMatchType,
   validateRecordedSets,
 } from "@tennis/shared";
 import type {
-  DivisionLevel,
   DivisionMembershipStatus,
   Match,
   PublicProfile,
@@ -235,17 +235,6 @@ function opponentName(m: Match, uid: string | undefined): string {
   const side = uid ? sideOfPlayer(m, uid) : undefined;
   const name = sideDisplayName(m, side ? opposingSide(side) : "player2");
   return name || "your opponent";
-}
-
-/**
- * A two-player match is singles by shape. Doubles levels can hold two-player
- * matches too, but the record callables treat `matchType: "doubles"` as a
- * request for a four-player match, so the label is only written for singles.
- */
-function twoPlayerMatchType(
-  level: DivisionLevel | undefined,
-): Match["matchType"] | undefined {
-  return level?.matchType === "singles" ? "singles" : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,8 +1191,8 @@ function LiveOrRecordSheet({
         divisionId,
         seasonId: choice.seasonId,
         ...(choice.level ? { divisionLevelId: choice.level.id } : {}),
-        ...(twoPlayerMatchType(choice.level)
-          ? { matchType: twoPlayerMatchType(choice.level) }
+        ...(twoPlayerMatchType(choice.level?.matchType)
+          ? { matchType: twoPlayerMatchType(choice.level?.matchType) }
           : {}),
       };
       const sidesFor = (): Parameters<typeof createMatch>[0] =>
@@ -1657,7 +1646,7 @@ function ProposeMatchSheet({
           scheduledAt: ts,
         });
       } else {
-        const matchType = twoPlayerMatchType(level);
+        const matchType = twoPlayerMatchType(level?.matchType);
         await proposeMatch({
           player1Id: currentUser.id,
           player2Id: opponent!.id,

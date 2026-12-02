@@ -18,6 +18,7 @@ export { sendMatchReminders } from './matches/reminderFunctions';
 export {
   publishPlayoffBracket,
   cancelPlayoffBracket,
+  resolvePlayoffSlot,
   onPlayoffMatchUpdate,
 } from './matches/playoffFunctions';
 

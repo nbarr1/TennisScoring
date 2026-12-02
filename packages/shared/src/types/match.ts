@@ -272,6 +272,14 @@ export interface Match {
    * a request whose reply was lost cannot count its point twice.
    */
   lastPointId?: string;
+  /**
+   * The ids of the most recent points `scoreMatchPoint` applied, oldest first,
+   * at most `RECENT_POINT_IDS_LIMIT`. Only the Admin SDK writes it. A retry is
+   * checked against all of them, not just `lastPointId`: once another device
+   * scores, `lastPointId` no longer names a point whose reply was lost, and
+   * that point used to be applied a second time.
+   */
+  recentPointIds?: string[];
   source?: 'live' | 'manual' | 'schedule' | 'playoff';
   /**
    * Where a playoff match sits in its bracket. Only `publishPlayoffBracket` and

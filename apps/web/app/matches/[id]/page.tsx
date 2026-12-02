@@ -448,7 +448,9 @@ export default function MatchPage(): React.JSX.Element {
   }
 
   const canPostpone = match.status === 'scheduled';
-  const canCancel = match.status === 'scheduled' || match.status === 'in_progress';
+  // Players can't cancel a playoff match (the bracket would stall); a leader settles it instead.
+  const canCancel =
+    (match.status === 'scheduled' || match.status === 'in_progress') && (!match.playoff || isLeaderOrAdmin);
   const canDelete = match.status === 'scheduled' || match.status === 'cancelled';
   // Only offer the options menu when it holds something to do.
   const canManage =

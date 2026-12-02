@@ -3,8 +3,15 @@ import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions/v2';
 import { randomInt } from 'node:crypto';
-import { divisionLevelMatchType, divisionMembershipId, isAdminRole, toCsv } from '@tennis/shared';
-import type { DivisionMatchType } from '@tennis/shared';
+import {
+  divisionLevelMatchType,
+  divisionMembershipId,
+  isAdminRole,
+  isDoublesMatch,
+  replacePlayoffPlayer,
+  toCsv,
+} from '@tennis/shared';
+import type { DivisionMatchType, Match, PlayoffBracket } from '@tennis/shared';
 import { recalculateRankings } from '../matches/matchFunctions';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
 
@@ -175,8 +182,11 @@ export function matchUpdateReplacingPlayer(
     player2Id: swap(data.player2Id),
     playerIds: Array.from(new Set(existingPlayerIds.map((id) => swap(id) as string))),
   };
-  if (data.player1Id === sourceId && targetDisplayName) update.player1Name = targetDisplayName;
-  if (data.player2Id === sourceId && targetDisplayName) update.player2Name = targetDisplayName;
+  // On a doubles match the flat names mirror the team name ("Ann / Bob"), so
+  // one player's name must not replace it.
+  const doubles = isDoublesMatch(data as Match);
+  if (!doubles && data.player1Id === sourceId && targetDisplayName) update.player1Name = targetDisplayName;
+  if (!doubles && data.player2Id === sourceId && targetDisplayName) update.player2Name = targetDisplayName;
   for (const side of ['side1', 'side2'] as const) {
     const roster = data[side]?.playerIds;
     if (Array.isArray(roster) && roster.includes(sourceId)) {
@@ -497,6 +507,39 @@ async function upsertMembershipDocument(
 }
 
 /**
+ * Rewrites every unfinished playoff bracket in the division that names the
+ * placeholder, so its seat, seed, and name pass to the real account. The
+ * matches are rewritten separately; without this the bracket kept the
+ * placeholder id and refused the real account's win, and stalled.
+ * Returns how many brackets changed.
+ */
+export async function transferPlaceholderPlayoffSeats(
+  db: FirebaseFirestore.Firestore,
+  input: { divisionId: string; placeholderId: string; targetId: string; targetDisplayName?: string },
+): Promise<number> {
+  const { divisionId, placeholderId, targetId, targetDisplayName } = input;
+  const brackets = await db
+    .collection('divisions')
+    .doc(divisionId)
+    .collection('playoffBrackets')
+    .where('status', '==', 'in_progress')
+    .get();
+  let changed = 0;
+  for (const bracketDoc of brackets.docs) {
+    const updated = await db.runTransaction(async (tx) => {
+      const bracket = (await tx.get(bracketDoc.ref)).data() as PlayoffBracket | undefined;
+      if (!bracket || bracket.status !== 'in_progress') return false;
+      const replaced = replacePlayoffPlayer(bracket, placeholderId, targetId, targetDisplayName || undefined);
+      if (!replaced) return false;
+      tx.update(bracketDoc.ref, { ...replaced, updatedAt: Date.now() });
+      return true;
+    });
+    if (updated) changed += 1;
+  }
+  return changed;
+}
+
+/**
  * Hands a placeholder's division history to the real account that replaced it:
  * every match in the division that names the placeholder, and every rostered
  * membership it holds. Returns how many matches moved.
@@ -526,6 +569,8 @@ export async function transferPlaceholderRecords(
     });
     await batch.commit();
   }
+
+  await transferPlaceholderPlayoffSeats(db, { divisionId, placeholderId, targetId, targetDisplayName });
 
   const memberships = await db
     .collection('divisions')
@@ -1248,6 +1293,17 @@ export const mergeDivisionPlayerRecords = onCall(callableOptions, async (request
   }
 
   await Promise.all(commits);
+  // A whole-account merge also hands over the source's playoff seats, or a
+  // bracket that seeded the source would refuse the target's wins and stall.
+  // A merge of chosen matches only leaves brackets alone.
+  if (safeSourceUserId && !(onlyMatchIds && onlyMatchIds.size > 0)) {
+    await transferPlaceholderPlayoffSeats(db, {
+      divisionId: safeDivisionId,
+      placeholderId: safeSourceUserId,
+      targetId: safeTargetUserId,
+      targetDisplayName: typeof targetDisplayName === 'string' ? targetDisplayName : undefined,
+    });
+  }
   await addUserToDivisionChannel(db, safeDivisionId, safeTargetUserId);
   if (updatedMatches > 0) {
     await recalculateRankings(safeDivisionId);

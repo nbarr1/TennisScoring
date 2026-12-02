@@ -33,6 +33,11 @@ export interface PlayoffSlot {
   winnerId?: string;
   /** True when the slot was decided without a match (a round-1 bye). */
   bye?: boolean;
+  /**
+   * True when a leader decided the slot without a played result (a walkover
+   * or forfeit), through the `resolvePlayoffSlot` callable.
+   */
+  walkover?: boolean;
 }
 
 /** `divisions/{divisionId}/playoffBrackets/{bracketId}`. */
@@ -256,4 +261,52 @@ export function playoffRounds(
     );
   }
   return rounds;
+}
+
+/** The parts of a bracket that name players. */
+export type PlayoffBracketPlayers = Pick<PlayoffBracket, 'seedIds' | 'playerNames' | 'slots'>;
+
+/**
+ * Replaces one player id with another everywhere a bracket names it: the seed
+ * list, the names map, and every slot's players and winner. Used when a
+ * placeholder account is merged into a real one, which rewrites the matches;
+ * without this the bracket kept the placeholder id, and `recordPlayoffWinner`
+ * refused the merged player's win, so the bracket never advanced.
+ *
+ * Returns `null` when the bracket doesn't name `fromId`. `toName` replaces the
+ * stored name; without one the placeholder's name is kept for the new id.
+ */
+export function replacePlayoffPlayer(
+  bracket: PlayoffBracketPlayers,
+  fromId: string,
+  toId: string,
+  toName?: string,
+): PlayoffBracketPlayers | null {
+  if (!fromId || !toId || fromId === toId) return null;
+  const swap = (id: string | null | undefined) => (id === fromId ? toId : id);
+  let found = bracket.seedIds.includes(fromId);
+  const slots: Record<string, PlayoffSlot> = {};
+  for (const [key, slot] of Object.entries(bracket.slots)) {
+    const named = slot.player1Id === fromId || slot.player2Id === fromId || slot.winnerId === fromId;
+    if (!named) {
+      slots[key] = slot;
+      continue;
+    }
+    found = true;
+    const next: PlayoffSlot = {
+      ...slot,
+      player1Id: swap(slot.player1Id) ?? null,
+      player2Id: swap(slot.player2Id) ?? null,
+    };
+    if (slot.winnerId) next.winnerId = swap(slot.winnerId) as string;
+    slots[key] = next;
+  }
+  if (!found) return null;
+  // A merged pair could both be seeds; keep the first place, as the slots do.
+  const seedIds = Array.from(new Set(bracket.seedIds.map((id) => swap(id) as string)));
+  const playerNames = { ...bracket.playerNames };
+  const name = toName ?? playerNames[fromId] ?? playerNames[toId];
+  delete playerNames[fromId];
+  if (name !== undefined) playerNames[toId] = name;
+  return { seedIds, playerNames, slots };
 }

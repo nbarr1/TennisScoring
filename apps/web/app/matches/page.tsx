@@ -40,6 +40,7 @@ import {
   canBeMatchTiebreak,
   isAdminRole,
   parseRecordedSetToken,
+  twoPlayerMatchType,
   validateRecordedSets,
 } from "@tennis/shared";
 import type {
@@ -1208,7 +1209,7 @@ function StartLiveMatchDialog({
         divisionId,
         seasonId: comp.seasonId,
         divisionLevelId: comp.level?.id,
-        matchType: comp.level?.matchType,
+        matchType: twoPlayerMatchType(comp.level?.matchType),
         createdBy: currentUser.id,
         scheduledAt: Date.now(),
       });
@@ -1376,7 +1377,7 @@ function RecordResultDialog({
           divisionId,
           seasonId: comp.seasonId,
           divisionLevelId: comp.level?.id,
-          matchType: comp.level?.matchType,
+          matchType: twoPlayerMatchType(comp.level?.matchType),
           createdBy: currentUser.id,
           sets: item.sets,
           isDivisionMatch,
@@ -1442,7 +1443,7 @@ function RecordResultDialog({
       divisionId,
       seasonId: comp.seasonId,
       divisionLevelId: comp.level?.id,
-      matchType: comp.level?.matchType,
+      matchType: twoPlayerMatchType(comp.level?.matchType),
     };
     setSubmitting(true);
     try {
@@ -1816,7 +1817,7 @@ function ProposeMatchDialog({
           divisionId,
           seasonId: comp.seasonId,
           divisionLevelId: comp.level?.id,
-          matchType: comp.level?.matchType,
+          matchType: twoPlayerMatchType(comp.level?.matchType),
           createdBy: currentUser.id,
           scheduledAt: ts,
         });

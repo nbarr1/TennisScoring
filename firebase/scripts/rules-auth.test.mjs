@@ -573,6 +573,29 @@ describe('other match updates', () => {
     );
   });
 
+  it('lets players cancel an ordinary match but not a playoff match, which a leader still can', async () => {
+    await seed((db) => setDoc(doc(db, 'matches', 'm'), baseMatch()));
+    await assertSucceeds(updateDoc(doc(as('p2'), 'matches', 'm'), { status: 'cancelled' }));
+
+    const playoff = baseMatch({
+      source: 'playoff',
+      isDivisionMatch: false,
+      createdBy: 'leader',
+      playoff: { bracketId: 'b', round: 1, slot: 0, totalRounds: 1 },
+    });
+    await seed((db) => setDoc(doc(db, 'matches', 'po'), playoff));
+    await assertFails(updateDoc(doc(as('p1'), 'matches', 'po'), { status: 'cancelled' }));
+    await assertFails(updateDoc(doc(as('p2'), 'matches', 'po'), { status: 'cancelled' }));
+    await seed((db) => setDoc(doc(db, 'matches', 'po-live'), { ...playoff, status: 'in_progress' }));
+    await assertFails(updateDoc(doc(as('p2'), 'matches', 'po-live'), { status: 'cancelled' }));
+    await assertSucceeds(updateDoc(doc(as('leader'), 'matches', 'po'), { status: 'cancelled' }));
+  });
+
+  it('denies a participant writing the applied point ids', async () => {
+    await seed((db) => setDoc(doc(db, 'matches', 'm'), baseMatch({ status: 'in_progress' })));
+    await assertFails(updateDoc(doc(as('p1'), 'matches', 'm'), { recentPointIds: ['x'] }));
+  });
+
   it('denies writes to the unused actions subcollection', async () => {
     await seed((db) => setDoc(doc(db, 'matches', 'm'), baseMatch()));
     await assertFails(

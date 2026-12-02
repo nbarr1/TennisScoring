@@ -82,3 +82,22 @@ export async function cancelPlayoffBracket(params: {
   const { data } = await callable(params);
   return { matchesCancelled: data.matchesCancelled };
 }
+
+/**
+ * Settles a playoff match that won't be played, so the bracket doesn't stall:
+ * `walkover` advances `winnerId` without a result (cancelling the slot's match
+ * if it hasn't finished), and `recreate` makes a new match for a slot whose
+ * match was cancelled or deleted. Leaders and admins only.
+ */
+export async function resolvePlayoffSlot(
+  params:
+    | { divisionId: string; bracketId: string; round: number; slot: number; action: 'walkover'; winnerId: string }
+    | { divisionId: string; bracketId: string; round: number; slot: number; action: 'recreate' },
+): Promise<{ matchesCreated: number; matchId?: string; championId?: string }> {
+  const callable = httpsCallable<
+    typeof params,
+    { success: boolean; matchesCreated: number; matchId?: string; championId?: string }
+  >(functions, 'resolvePlayoffSlot');
+  const { data } = await callable(params);
+  return { matchesCreated: data.matchesCreated, matchId: data.matchId, championId: data.championId };
+}
