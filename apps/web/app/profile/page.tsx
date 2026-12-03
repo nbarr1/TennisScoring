@@ -142,7 +142,7 @@ export default function ProfilePage(): React.JSX.Element {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [allowEmail, setAllowEmail] = useState(true);
-  const [allowSMS, setAllowSMS] = useState(true);
+  const [allowSMS, setAllowSMS] = useState(false);
   const [allowInApp, setAllowInApp] = useState(true);
   const [tipsEnabled, setTipsEnabled] = useState(true);
   const [availabilitySlots, setAvailabilitySlots] = useState<AvailabilitySlot[]>([]);
@@ -174,7 +174,7 @@ export default function ProfilePage(): React.JSX.Element {
             email: user.email ?? "",
             phone: user.phone ?? "",
             allowEmail: user.contactPreferences?.allowEmail ?? true,
-            allowSMS: user.contactPreferences?.allowSMS ?? true,
+            allowSMS: user.contactPreferences?.allowSMS ?? false,
             allowInApp: user.contactPreferences?.allowInApp ?? true,
             tipsEnabled: user.tipsEnabled ?? true,
             availabilitySlots: user.availability?.slots ?? [],
@@ -218,7 +218,7 @@ export default function ProfilePage(): React.JSX.Element {
     setEmail(user.email ?? "");
     setPhone(user.phone ?? "");
     setAllowEmail(user.contactPreferences?.allowEmail ?? true);
-    setAllowSMS(user.contactPreferences?.allowSMS ?? true);
+    setAllowSMS(user.contactPreferences?.allowSMS ?? false);
     setAllowInApp(user.contactPreferences?.allowInApp ?? true);
     setTipsEnabled(user.tipsEnabled ?? true);
     setAvailabilitySlots(user.availability?.slots ?? []);
@@ -618,10 +618,10 @@ export default function ProfilePage(): React.JSX.Element {
             <fieldset style={styles.fieldset}>
               <legend style={styles.legend}>Contact preferences</legend>
               <p style={styles.helper}>
-                When you share your contact card in a chat, it only includes the ways you allow here.
+                Players in your division can see the email and phone you share here. They show on your matches so opponents can arrange a time, and your contact card in a chat includes only these.
               </p>
-              <CheckboxRow checked={allowEmail} onChange={setAllowEmail} label="Email" />
-              <CheckboxRow checked={allowSMS} onChange={setAllowSMS} label="Text message or phone call" />
+              <CheckboxRow checked={allowEmail} onChange={setAllowEmail} label="Share my email with players" />
+              <CheckboxRow checked={allowSMS} onChange={setAllowSMS} label="Share my phone for calls and texts" />
               <CheckboxRow checked={allowInApp} onChange={setAllowInApp} label="In-app messages" />
             </fieldset>
           </section>

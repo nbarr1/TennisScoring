@@ -69,6 +69,8 @@ export const deleteAccount = onCall(async (request) => {
     {
       displayName: 'Deleted User',
       avatarUrl: FieldValue.delete(),
+      contactEmail: FieldValue.delete(),
+      contactPhone: FieldValue.delete(),
       updatedAt: now,
     },
     { merge: true },

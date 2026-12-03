@@ -1,4 +1,4 @@
-export const PRIVACY_POLICY_LAST_UPDATED = '2026-10-29';
+export const PRIVACY_POLICY_LAST_UPDATED = '2026-12-03';
 
 export const PRIVACY_POLICY_INTRO =
   'Tennis League is used to run a company tennis league across web and mobile: joining a ' +
@@ -18,6 +18,9 @@ export const PRIVACY_POLICY_SECTIONS: PrivacyPolicySection[] = [
       'Account information: email address and display name, collected when you sign up with ' +
       'email and password.\n\n' +
       'Phone number: optional, only if you choose to add it to your profile.\n\n' +
+      'Contact sharing: players in your division can see your email address while "Share my ' +
+      'email with players" is on, and your phone number while "Share my phone" is on, so ' +
+      'opponents can arrange matches with you. Turn either off in your profile at any time.\n\n' +
       'League activity: the division you belong to, matches you propose, schedule, and score, ' +
       'your rankings, and your weekly availability.\n\n' +
       'Match statistics: optional advanced stats (aces, winners, unforced errors, break ' +

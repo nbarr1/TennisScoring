@@ -1584,3 +1584,78 @@ describe('feedback', () => {
     );
   });
 });
+
+describe('profile contact sharing', () => {
+  const userRef = (uid) => db.collection('users').doc(uid);
+  const profileRef = (uid) => db.collection('profiles').doc(uid);
+  const userEvent = (uid, beforeData, afterData) => ({
+    params: { userId: uid },
+    data: { before: snapshotOf(beforeData), after: snapshotOf(afterData) },
+  });
+  const sync = async (uid, beforeData) =>
+    functions.syncProfileContact.run(userEvent(uid, beforeData, (await userRef(uid).get()).data()));
+
+  it('shares the email and phone the player allows, and withdraws them when they stop', async () => {
+    await userRef('p1').set({
+      id: 'p1', email: 'p1@example.com', phone: '555-0100', isRegistered: true,
+      contactPreferences: { allowEmail: true, allowSMS: true, allowInApp: true },
+    });
+    await profileRef('p1').set({ id: 'p1', displayName: 'P1', divisionId: DIVISION, role: 'player' });
+
+    await sync('p1', undefined);
+    let profile = (await profileRef('p1').get()).data();
+    assert.equal(profile.contactEmail, 'p1@example.com');
+    assert.equal(profile.contactPhone, '555-0100');
+
+    const before = (await userRef('p1').get()).data();
+    await userRef('p1').update({ contactPreferences: { allowEmail: false, allowSMS: true, allowInApp: true } });
+    await sync('p1', before);
+    profile = (await profileRef('p1').get()).data();
+    assert.equal(profile.contactEmail, undefined);
+    assert.equal(profile.contactPhone, '555-0100');
+  });
+
+  it('shares nothing for a roster placeholder', async () => {
+    await userRef('ph').set({
+      id: 'ph', email: 'ph@example.com', phone: '555-0101', isRegistered: false,
+      contactPreferences: { allowEmail: true, allowSMS: true, allowInApp: true },
+    });
+    await profileRef('ph').set({ id: 'ph', displayName: 'PH', divisionId: DIVISION, role: 'player' });
+    await sync('ph', undefined);
+    const profile = (await profileRef('ph').get()).data();
+    assert.equal(profile.contactEmail, undefined);
+    assert.equal(profile.contactPhone, undefined);
+  });
+
+  it('creates no profile for a user who has none', async () => {
+    await userRef('np').set({
+      id: 'np', email: 'np@example.com', isRegistered: true,
+      contactPreferences: { allowEmail: true, allowSMS: false, allowInApp: true },
+    });
+    await sync('np', undefined);
+    assert.equal((await profileRef('np').get()).exists, false);
+  });
+
+  it('clears shared details when the account is deleted', async () => {
+    await seedPlayers(['p1']);
+    await profileRef('p1').set({
+      id: 'p1', displayName: 'P1', divisionId: DIVISION, role: 'player',
+      contactEmail: 'p1@example.com', contactPhone: '555-0100',
+    });
+    const { Auth } = require('firebase-admin/auth');
+    const original = Auth.prototype.deleteUser;
+    Auth.prototype.deleteUser = async () => {};
+    try {
+      await functions.deleteAccount.run({
+        auth: { uid: 'p1', token: { email: 'p1@example.com', email_verified: true } },
+        data: {},
+        rawRequest: {},
+      });
+    } finally {
+      Auth.prototype.deleteUser = original;
+    }
+    const profile = (await profileRef('p1').get()).data();
+    assert.equal(profile.contactEmail, undefined);
+    assert.equal(profile.contactPhone, undefined);
+  });
+});

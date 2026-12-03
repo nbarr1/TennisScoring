@@ -14,6 +14,7 @@
     "backfill:season-level": "node scripts/backfill-division-season-level.mjs --",
     "backfill:profiles": "node scripts/backfill-profiles.mjs --",
     "migrate:membership-contacts": "node scripts/move-membership-contacts.mjs --",
+    "backfill:profile-contacts": "node scripts/backfill-profile-contacts.mjs --",
     "demo:seed": "pnpm --filter @tennis/shared build && node scripts/seed-demo-league.mjs --",
     "check:firebase-rules": "node scripts/check-firebase-rules.mjs",
     "check:mobile-codegen": "node scripts/check-mobile-codegen.mjs",

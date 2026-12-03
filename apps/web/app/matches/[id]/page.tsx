@@ -38,13 +38,13 @@ import {
 } from '../../shared/ui';
 import {
   IconAlertTriangle, IconArrowBackUp, IconBallTennis, IconCalendarPlus, IconCalendarTime, IconCheck, IconChevronLeft, IconClipboardList,
-  IconDotsVertical, IconFileTypePdf, IconPencil, IconTrash, IconTrophy, IconUserPlus, IconX,
+  IconDotsVertical, IconFileTypePdf, IconMail, IconPencil, IconPhone, IconTrash, IconTrophy, IconUserPlus, IconX,
 } from '@tabler/icons-react';
 import {
   useMatch, useAuthUser, submitMatchReport, confirmMatchReport, disputeMatchReport,
   cancelMatch, postponeMatch, deleteMatch, startMatch, scorePoint, undoLastPoint,
   resolveDisputedReport, useUserProfile, acceptMatchProposal, declineMatchProposal,
-  editMatchScore, linkGuestOpponent, requestMatchAppeal, decideMatchAppeal,
+  editMatchScore, linkGuestOpponent, requestMatchAppeal, decideMatchAppeal, usePlayerContacts,
 } from '@tennis/firebase-client';
 import {
   EMPTY_STATS,
@@ -215,6 +215,13 @@ export default function MatchPage(): React.JSX.Element {
 
   const uid = firebaseUser?.uid;
   const opponent = match ? opponentOf(match, uid) : 'your opponent';
+  // The other players' shared email and phone, so a participant can arrange the
+  // match. Only for matches still to be played.
+  const showContacts =
+    !!match && !!uid && isMatchParticipant(match, uid) && (match.status === 'proposed' || match.status === 'scheduled');
+  const playerContacts = usePlayerContacts(
+    showContacts && match ? (match.playerIds ?? []).filter((playerId) => playerId !== uid) : [],
+  );
 
   const submitReport = useAsyncAction(() => submitMatchReport(id!, uid!), {
     successMessage: `Score submitted. ${opponent} will be asked to confirm it.`,
@@ -993,6 +1000,31 @@ export default function MatchPage(): React.JSX.Element {
           )}
 
           {nextStep}
+
+          {playerContacts.length > 0 && (
+            <StepPanel title="Get in touch" style={containerStyles.section}>
+              <p style={styles.stepNote}>Shared by each player in their contact preferences.</p>
+              <ul style={styles.contactList}>
+                {playerContacts.map((contact) => (
+                  <li key={contact.id} style={styles.contactItem}>
+                    <span style={styles.contactName}>{contact.displayName}</span>
+                    <span style={styles.contactLinks}>
+                      {contact.phone && (
+                        <a href={`tel:${contact.phone}`} className="tl-link" style={styles.contactLink}>
+                          <IconPhone size={16} aria-hidden="true" /> {contact.phone}
+                        </a>
+                      )}
+                      {contact.email && (
+                        <a href={`mailto:${contact.email}`} className="tl-link" style={styles.contactLink}>
+                          <IconMail size={16} aria-hidden="true" /> {contact.email}
+                        </a>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </StepPanel>
+          )}
 
           {canLinkGuest && (
             <StepPanel title="Link your opponent's account" style={containerStyles.section}>
@@ -1835,6 +1867,19 @@ const styles: Record<string, CSSProperties> = {
   stepTitle: { ...type.headline, color: color.clubhouseGreen, margin: 0 },
   stepText: { ...type.body, color: color.ink, margin: 0 },
   stepNote: { ...type.bodySmall, color: color.textMuted, margin: 0 },
+  contactList: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: space.sm },
+  contactItem: { display: 'flex', flexDirection: 'column', gap: space.xs },
+  contactName: { ...type.body, color: color.ink, fontWeight: 600 },
+  contactLinks: { display: 'flex', flexWrap: 'wrap', columnGap: space.lg },
+  contactLink: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    minHeight: target.min,
+    color: color.clubhouseGreen,
+    fontWeight: 600,
+    overflowWrap: 'anywhere',
+  },
   stepActions: { display: 'flex', gap: space.md, flexWrap: 'wrap' },
   statusAlert: { marginBottom: space.lg },
   confirmBtn: { background: color.courtGreenFill },

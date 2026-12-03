@@ -722,7 +722,7 @@ export default function ProfileScreen() {
       <View style={styles.section}>
         <SectionTitle
           title="Contact preferences"
-          subtitle="Choose how other players in your division can reach you."
+          subtitle="Players in your division can see the email and phone you share here. They show on your matches so opponents can arrange a time."
         />
         <ToggleRow
           label="Share my email with players"

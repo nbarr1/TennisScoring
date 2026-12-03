@@ -853,6 +853,20 @@ describe('member contact details', () => {
     );
   });
 
+  it('shows profile contact details to division players, but only the server writes them', async () => {
+    await seed((db) =>
+      setDoc(doc(db, 'profiles', 'p2'), {
+        id: 'p2', displayName: 'p2', role: 'player', divisionId: DIVISION,
+        contactEmail: 'p2@example.com', contactPhone: '555-0100',
+      }),
+    );
+    const profile = await getDoc(doc(as('p1'), 'profiles', 'p2'));
+    assert.equal(profile.data().contactEmail, 'p2@example.com');
+    await assertFails(getDoc(doc(as('outsider'), 'profiles', 'p2')));
+    await assertFails(updateDoc(doc(as('p2'), 'profiles', 'p2'), { contactEmail: 'someone@example.com' }));
+    await assertFails(updateDoc(doc(as('p2'), 'profiles', 'p2'), { contactPhone: '555-9999' }));
+  });
+
   it('keeps server feedback records closed to clients', async () => {
     await seed((db) => setDoc(doc(db, 'feedback', 'f1'), { uid: 'p1', email: 'p1@example.com' }));
     await assertFails(getDoc(doc(as('p1'), 'feedback', 'f1')));

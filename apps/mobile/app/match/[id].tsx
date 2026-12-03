@@ -64,6 +64,7 @@ import {
   declineMatchProposal,
   requestMatchAppeal,
   decideMatchAppeal,
+  usePlayerContacts,
   type PointAttribution,
 } from "@tennis/firebase-client";
 import {
@@ -855,6 +856,18 @@ function EditScoreModal({
   );
 }
 
+function openContactLink(kind: "phone" | "email", value: string) {
+  const url = kind === "phone" ? `tel:${value}` : `mailto:${value}`;
+  Linking.openURL(url).catch(() => {
+    Alert.alert(
+      kind === "phone" ? "Can't place a call here" : "Can't open an email app",
+      kind === "phone"
+        ? `This device can't make phone calls. The number is ${value}.`
+        : `No email app is set up on this device. The address is ${value}.`,
+    );
+  });
+}
+
 function ManageRow({
   icon,
   label,
@@ -1012,6 +1025,15 @@ export default function MatchScreen() {
   }, [router]);
 
   const isParticipant = !!(user && match && isMatchParticipant(match, user.id));
+  // The other players' shared email and phone, offered in Match options so a
+  // participant can arrange a match that is still to be played.
+  const playerContacts = usePlayerContacts(
+    isParticipant &&
+      match &&
+      (match.status === "proposed" || match.status === "scheduled")
+      ? (match.playerIds ?? []).filter((playerId) => playerId !== user?.id)
+      : [],
+  );
   const isAdminOrLeader =
     user?.role === "division_leader" || user?.role === "admin";
   const canManage = isParticipant || isAdminOrLeader;
@@ -2722,6 +2744,30 @@ export default function MatchScreen() {
                   onPress={() => void addToCalendar.run()}
                 />
               )}
+            {playerContacts.flatMap((contact) => [
+              ...(contact.phone
+                ? [
+                    <ManageRow
+                      key={`${contact.id}-phone`}
+                      icon="phone"
+                      label={`Call or text ${contact.displayName}`}
+                      hint={contact.phone}
+                      onPress={() => openContactLink("phone", contact.phone!)}
+                    />,
+                  ]
+                : []),
+              ...(contact.email
+                ? [
+                    <ManageRow
+                      key={`${contact.id}-email`}
+                      icon="envelope"
+                      label={`Email ${contact.displayName}`}
+                      hint={contact.email}
+                      onPress={() => openContactLink("email", contact.email!)}
+                    />,
+                  ]
+                : []),
+            ])}
             {isParticipant && match.status === "scheduled" && (
               <ManageRow
                 icon="calendar"
