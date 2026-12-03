@@ -362,6 +362,16 @@ export async function advancePlayoffBracket(db: Db, matchId: string, match: Matc
     return { bracket: { ...bracket, slots: ready.slots }, created: ready.created, championId };
   });
 
+  await announceOutcome(db, outcome, matchId);
+}
+
+type SlotOutcome = {
+  bracket: PlayoffBracket;
+  created: Array<{ matchId: string; slot: PlayoffSlot }>;
+  championId?: string;
+} | null;
+
+async function announceOutcome(db: Db, outcome: SlotOutcome, matchId: string): Promise<void> {
   if (!outcome) return;
   await notifyMatchesReady(db, outcome.bracket, outcome.created);
   if (outcome.championId) {
@@ -383,13 +393,137 @@ export async function advancePlayoffBracket(db: Db, matchId: string, match: Matc
   }
 }
 
+/** Match statuses a leader can set aside to settle a slot another way. */
+const UNPLAYED_STATUSES: ReadonlyArray<Match['status']> = ['proposed', 'scheduled', 'in_progress'];
+
+type ResolvePlayoffSlotInput = {
+  divisionId?: unknown;
+  bracketId?: unknown;
+  round?: unknown;
+  slot?: unknown;
+  action?: unknown;
+  winnerId?: unknown;
+};
+
+/**
+ * HTTPS callable: a division leader or admin settles a playoff slot whose
+ * match won't be played, so the bracket can't stall on it.
+ *
+ * - `action: 'walkover'` with `winnerId` (one of the slot's two players)
+ *   records that player as the winner without a result, cancels the slot's
+ *   match if it hasn't finished, and advances the bracket as a confirmed result
+ *   would.
+ * - `action: 'recreate'` creates a new match for a slot whose match was
+ *   cancelled or deleted, and points the slot at it.
+ *
+ * A slot whose match is waiting on a report, disputed, or completed is left to
+ * the report workflow.
+ */
+export const resolvePlayoffSlot = functions.https.onCall(async (request) => {
+  assertVerifiedEmail(request.auth);
+  if (!request.auth) {
+    throw new functions.https.HttpsError('unauthenticated', 'Must be signed in');
+  }
+  const data = (request.data ?? {}) as ResolvePlayoffSlotInput;
+  const divisionId = readId(data.divisionId, 'divisionId');
+  const bracketId = readId(data.bracketId, 'bracketId');
+  const round = Number.isInteger(data.round) ? (data.round as number) : NaN;
+  const slotIndex = Number.isInteger(data.slot) ? (data.slot as number) : NaN;
+  if (!(round >= 1) || !(slotIndex >= 0)) {
+    throw new functions.https.HttpsError('invalid-argument', 'round and slot are required');
+  }
+  const action = data.action;
+  if (action !== 'walkover' && action !== 'recreate') {
+    throw new functions.https.HttpsError('invalid-argument', "action must be 'walkover' or 'recreate'");
+  }
+  const winnerId = action === 'walkover' ? readId(data.winnerId, 'winnerId') : undefined;
+
+  const db = getFirestore();
+  await assertCanManagePlayoffs(db, request.auth.uid, divisionId);
+  const ref = bracketsCol(db, divisionId).doc(bracketId);
+  const now = Date.now();
+
+  const result = await db.runTransaction(async (tx) => {
+    const bracket = (await tx.get(ref)).data() as PlayoffBracket | undefined;
+    if (!bracket) throw new functions.https.HttpsError('not-found', 'Playoff not found');
+    if (bracket.status !== 'in_progress') {
+      throw new functions.https.HttpsError('failed-precondition', 'This playoff is already finished or cancelled.');
+    }
+    const key = playoffSlotKey(round, slotIndex);
+    const slot = bracket.slots[key];
+    if (!slot) throw new functions.https.HttpsError('not-found', 'That playoff match does not exist.');
+    if (slot.winnerId) {
+      throw new functions.https.HttpsError('failed-precondition', 'That playoff match is already decided.');
+    }
+    if (!slot.player1Id || !slot.player2Id) {
+      throw new functions.https.HttpsError('failed-precondition', 'Both players for that match are not known yet.');
+    }
+    const matchRef = slot.matchId ? db.collection('matches').doc(slot.matchId) : null;
+    const matchSnap = matchRef ? await tx.get(matchRef) : null;
+    const status = (matchSnap?.data() as Match | undefined)?.status;
+    const matchGone = !matchSnap?.exists || status === 'cancelled';
+
+    if (action === 'recreate') {
+      if (!matchGone) {
+        throw new functions.https.HttpsError(
+          'failed-precondition',
+          'That playoff match still exists. Cancel it first, or record a walkover.',
+        );
+      }
+      const withoutMatch: PlayoffSlot = { ...slot };
+      delete withoutMatch.matchId;
+      const ready = createReadyMatches(db, tx, bracket, { ...bracket.slots, [key]: withoutMatch }, now);
+      tx.update(ref, { slots: ready.slots, updatedAt: now });
+      return {
+        outcome: { bracket: { ...bracket, slots: ready.slots }, created: ready.created } as SlotOutcome,
+        matchId: ready.slots[key].matchId as string,
+      };
+    }
+
+    if (!matchGone && !UNPLAYED_STATUSES.includes(status as Match['status'])) {
+      throw new functions.https.HttpsError(
+        'failed-precondition',
+        'That playoff match has a reported result. Settle it through the report instead.',
+      );
+    }
+    const recorded = recordPlayoffWinner(bracket.slots, bracket.totalRounds, round, slotIndex, winnerId as string);
+    if (!recorded) {
+      throw new functions.https.HttpsError('invalid-argument', 'The winner must be one of that match\'s players.');
+    }
+    recorded[key] = { ...recorded[key], walkover: true };
+    if (matchRef && !matchGone) tx.update(matchRef, { status: 'cancelled' });
+    const ready = createReadyMatches(db, tx, bracket, recorded, now);
+    const championId = playoffChampion(ready.slots, bracket.totalRounds);
+    tx.update(ref, {
+      slots: ready.slots,
+      updatedAt: now,
+      ...(championId && { status: 'completed', championId }),
+    });
+    return {
+      outcome: { bracket: { ...bracket, slots: ready.slots }, created: ready.created, championId } as SlotOutcome,
+      matchId: slot.matchId ?? '',
+    };
+  });
+
+  await announceOutcome(db, result.outcome, result.matchId);
+  return {
+    success: true,
+    matchesCreated: result.outcome?.created.length ?? 0,
+    ...(action === 'recreate' && { matchId: result.matchId }),
+    ...(result.outcome?.championId && { championId: result.outcome.championId }),
+  };
+});
+
 /**
  * Advances a bracket when one of its matches is confirmed. Separate from
  * onMatchUpdate so a failure here cannot hold up the standings or the report
  * notifications.
  */
 export const onPlayoffMatchUpdate = functions.firestore.onDocumentUpdated(
-  'matches/{matchId}',
+  // Retried on failure: a transient error (transaction contention, say) used
+  // to leave the next round uncreated for good. A retry is safe, because
+  // advancePlayoffBracket ignores a slot that already recorded its winner.
+  { document: 'matches/{matchId}', retry: true },
   async (event) => {
     const before = event.data?.before?.data() as Match | undefined;
     const after = event.data?.after?.data() as Match | undefined;

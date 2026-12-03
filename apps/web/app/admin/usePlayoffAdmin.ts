@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   cancelPlayoffBracket,
   publishPlayoffBracket,
+  resolvePlayoffSlot,
   usePlayoffBrackets,
   useRankings,
 } from "@tennis/firebase-client";
@@ -153,6 +154,34 @@ export function usePlayoffAdmin({
     },
   );
 
+  // Settles a slot whose match won't be played, so the bracket can move on.
+  const resolveSlot = useAsyncAction(
+    async (
+      bracketId: string,
+      slot: PlayoffSlot,
+      choice: { action: "walkover"; winnerId: string; winnerName: string } | { action: "recreate" },
+    ) => {
+      if (!divisionId) return "";
+      const place = { divisionId, bracketId, round: slot.round, slot: slot.slot };
+      let text: string;
+      if (choice.action === "walkover") {
+        const result = await resolvePlayoffSlot({ ...place, action: "walkover", winnerId: choice.winnerId });
+        text = result.championId
+          ? `Walkover recorded. ${choice.winnerName} wins the playoff.`
+          : `Walkover recorded. ${choice.winnerName} moves on${result.matchesCreated > 0 ? ", and the next match was created" : ""}.`;
+      } else {
+        await resolvePlayoffSlot({ ...place, action: "recreate" });
+        text = "A new match was created for that playoff slot, and both players were notified.";
+      }
+      setMessage(text);
+      return text;
+    },
+    {
+      successMessage: (text) => text,
+      errorMessage: "Couldn't settle that playoff match. Try again.",
+    },
+  );
+
   /** Checks the form, or returns false with a message on the field that's wrong. */
   function validate(): boolean {
     if (!levelId) {
@@ -200,6 +229,7 @@ export function usePlayoffAdmin({
     setMessage,
     publish,
     cancel,
+    resolveSlot,
     brackets,
     bracketsLoading,
     bracketsError,

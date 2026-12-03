@@ -928,7 +928,10 @@ export default function MatchScreen() {
         : `${points} saved on this phone weren't added, because the match is no longer in progress.`,
     );
   }, []);
-  const queued = useQueuedPoints(id, storedMatch ?? null, handleQueueDropped);
+  // True while this screen's own point is on its way to the server. The
+  // queue holds back meanwhile, so a watch tap queued then can't overtake it.
+  const [scoring, setScoring] = useState(false);
+  const queued = useQueuedPoints(id, storedMatch ?? null, handleQueueDropped, scoring);
   const projection = useMemo(() => {
     if (!storedMatch || queued.pending.length === 0) return null;
     return {
@@ -960,7 +963,6 @@ export default function MatchScreen() {
     title: string;
     body: string;
   } | null>(null);
-  const [scoring, setScoring] = useState(false);
   // Which row's point is on its way to the server, and the last one that
   // landed: the scoreboard shows both so a tap is never silent.
   const [recordingFor, setRecordingFor] = useState<Player | null>(null);
@@ -1313,6 +1315,10 @@ export default function MatchScreen() {
   }, [match, storedMatch, id, scoring, queued]);
   const handleUndoRef = useRef(handleUndo);
   handleUndoRef.current = handleUndo;
+  const scoringRef = useRef(scoring);
+  scoringRef.current = scoring;
+  // A watch undo that arrived while a point was on its way.
+  const pendingWatchUndo = useRef(false);
 
   // Kept referentially stable so the Wear listener below is not torn down and
   // re-registered on every render.
@@ -1321,8 +1327,15 @@ export default function MatchScreen() {
       player: "player1" | "player2",
       pointAttribution?: PointAttribution,
       pointId: string = newPointId(),
+      options?: { fromWatch?: boolean },
     ) => {
-      if (!match || !id || scoring || !queued.ready) return;
+      if (!match || !id) return;
+      const tappedAt = Date.now();
+      // A phone tap is ignored while a point is on its way (the row shows
+      // it). A watch tap can't be: the watch has already confirmed it with a
+      // buzz, so it joins the queue, which sends it once this point lands.
+      const busy = scoring || !queued.ready;
+      if (busy && !options?.fromWatch) return;
       const p1 = match.player1Name ?? "Player 1";
       const p2 = match.player2Name ?? "Player 2";
       if (queuedMatchOver) {
@@ -1336,7 +1349,12 @@ export default function MatchScreen() {
       // queue sends it when a call can get through.
       const savePointOffline = () => {
         const next = applyPoint(match.liveScore, player, match.format);
-        queued.enqueue({ pointId, scorer: player, ...(pointAttribution && { pointAttribution }) });
+        queued.enqueue({
+          pointId,
+          scorer: player,
+          queuedAt: tappedAt,
+          ...(pointAttribution && { pointAttribution }),
+        });
         setCourtError(null);
         setLastPoint((prev) => ({ player, seq: (prev?.seq ?? 0) + 1 }));
         haptic("point");
@@ -1351,7 +1369,7 @@ export default function MatchScreen() {
         );
       };
       // Once one point is waiting, the rest queue behind it so the order holds.
-      if (queued.pending.length > 0) {
+      if (busy || queued.pending.length > 0) {
         savePointOffline();
         return;
       }
@@ -1815,13 +1833,29 @@ export default function MatchScreen() {
     const subscription = addWearScoreInputListener((event) => {
       if (event.matchId !== id) return;
       if (event.action === "undo") {
+        // An undo that arrives while a point is on its way would be dropped
+        // (handleUndo waits for it), so it runs once that point lands.
+        if (scoringRef.current) {
+          pendingWatchUndo.current = true;
+          return;
+        }
         void handleUndo();
         return;
       }
-      if (event.player) void handlePoint(event.player);
+      // The watch's event id is the point id, so a command the watch sends
+      // twice can't count twice: the queue and the server both drop a repeat.
+      if (event.player) {
+        void handlePoint(event.player, undefined, event.eventId ?? newPointId(), { fromWatch: true });
+      }
     });
     return () => subscription.remove();
   }, [isParticipant, match?.status, id, handlePoint, handleUndo]);
+
+  useEffect(() => {
+    if (scoring || !pendingWatchUndo.current) return;
+    pendingWatchUndo.current = false;
+    void handleUndoRef.current();
+  }, [scoring]);
 
   // Names for sentences, from this player's point of view.
   const mySide = user && match ? sideOfPlayer(match, user.id) : undefined;
@@ -2697,7 +2731,9 @@ export default function MatchScreen() {
             )}
             {isParticipant &&
               (match.status === "scheduled" ||
-                match.status === "in_progress") && (
+                match.status === "in_progress") &&
+              // Players can't cancel a playoff match; a leader settles the slot.
+              (!match.playoff || isAdminOrLeader) && (
                 <ManageRow
                   icon="xmark.circle"
                   label="Cancel match"

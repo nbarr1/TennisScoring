@@ -97,6 +97,76 @@ describe('validateRecordedSets', () => {
   });
 });
 
+describe('validateRecordedSets impossible matches', () => {
+  it('rejects a set played after the match was decided', () => {
+    expect(
+      validateRecordedSets([
+        { p1: 6, p2: 0 },
+        { p1: 6, p2: 0 },
+        { p1: 0, p2: 6 },
+      ]),
+    ).toMatch(/already decided/);
+  });
+
+  it('rejects a match won by more than three sets', () => {
+    expect(
+      validateRecordedSets([
+        { p1: 6, p2: 0 },
+        { p1: 6, p2: 0 },
+        { p1: 6, p2: 0 },
+        { p1: 6, p2: 0 },
+      ]),
+    ).toMatch(/best of five/);
+  });
+
+  it('rejects set scores no format allows', () => {
+    for (const [p1, p2] of [
+      [7, 3],
+      [9, 2],
+      [1, 0],
+      [6, 5],
+      [8, 5],
+    ]) {
+      expect(
+        validateRecordedSets([
+          { p1, p2 },
+          { p1: 6, p2: 0 },
+        ]),
+      ).toMatch(/Set 1 isn't a finished set score/);
+    }
+  });
+
+  it('accepts standard, best-of-five, advantage, and pro-set scores', () => {
+    expect(
+      validateRecordedSets([
+        { p1: 7, p2: 6 },
+        { p1: 5, p2: 7 },
+        { p1: 6, p2: 4 },
+      ]),
+    ).toBeNull();
+    expect(
+      validateRecordedSets([
+        { p1: 6, p2: 4 },
+        { p1: 4, p2: 6 },
+        { p1: 6, p2: 3 },
+        { p1: 3, p2: 6 },
+        { p1: 12, p2: 10 },
+      ]),
+    ).toBeNull();
+    expect(validateRecordedSets([{ p1: 8, p2: 6 }])).toBeNull();
+    expect(validateRecordedSets([{ p1: 9, p2: 8 }])).toBeNull();
+  });
+
+  it('allows an advantage score only in the deciding set', () => {
+    expect(
+      validateRecordedSets([
+        { p1: 8, p2: 6 },
+        { p1: 6, p2: 2 },
+      ]),
+    ).toMatch(/Set 1/);
+  });
+});
+
 describe('buildRecordedMatchScore', () => {
   it('stores a match tiebreak as a 1-0 set carrying its points', () => {
     const { score, winner } = buildRecordedMatchScore([

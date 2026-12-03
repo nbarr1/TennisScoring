@@ -46,7 +46,13 @@ export interface QueuedPointsState {
   ready: boolean;
   /** True while the oldest point is on its way to the server. */
   sending: boolean;
-  enqueue: (point: Omit<QueuedPoint, "queuedAt">) => void;
+  /**
+   * Adds a point. `queuedAt` defaults to now; the queue is kept in `queuedAt`
+   * order, so a point tapped earlier but queued later (a phone tap whose call
+   * failed while a watch tap waited) still goes first. Safe to call before
+   * `ready`: the stored queue is merged in, not written over it.
+   */
+  enqueue: (point: Omit<QueuedPoint, "queuedAt"> & { queuedAt?: number }) => void;
   /**
    * Takes back the newest queued point, for undo. Returns false when the
    * queue is empty or that point is already being sent.
@@ -56,10 +62,23 @@ export interface QueuedPointsState {
   flush: () => void;
 }
 
+/** Merges two queues by `pointId`, keeping tap order. */
+function mergeQueues(a: readonly QueuedPoint[], b: readonly QueuedPoint[]): QueuedPoint[] {
+  const byId = new Map<string, QueuedPoint>();
+  for (const point of [...a, ...b]) if (!byId.has(point.pointId)) byId.set(point.pointId, point);
+  return [...byId.values()].sort((x, y) => x.queuedAt - y.queuedAt);
+}
+
+/**
+ * `hold` keeps the queue from sending while the screen has a point of its own
+ * on the way to the server, so a point queued meanwhile (a watch tap) can't
+ * reach the server before it.
+ */
 export function useQueuedPoints(
   matchId: string | undefined,
   match: Match | null,
   onDropped: (count: number, err: unknown) => void,
+  hold = false,
 ): QueuedPointsState {
   const [queue, setQueue] = useState<QueuedPoint[]>([]);
   const [ready, setReady] = useState(false);
@@ -84,7 +103,9 @@ export function useQueuedPoints(
       .then((raw) => {
         if (cancelled) return;
         const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-        setQueue(Array.isArray(parsed) ? (parsed as QueuedPoint[]) : []);
+        const stored = Array.isArray(parsed) ? (parsed as QueuedPoint[]) : [];
+        // A point queued while the stored queue was loading joins it.
+        setQueue((current) => mergeQueues(stored, current));
       })
       .catch((err) => console.warn("Couldn't read queued points:", err))
       .finally(() => {
@@ -106,7 +127,11 @@ export function useQueuedPoints(
   }, [queue, storageKey, ready]);
 
   const lastPointId = match?.lastPointId;
-  const pending = useMemo(() => unappliedQueuedPoints(queue, lastPointId), [queue, lastPointId]);
+  const recentPointIds = match?.recentPointIds;
+  const pending = useMemo(
+    () => unappliedQueuedPoints(queue, lastPointId, recentPointIds),
+    [queue, lastPointId, recentPointIds],
+  );
 
   // Drop the points the match document shows the server has applied.
   useEffect(() => {
@@ -116,7 +141,7 @@ export function useQueuedPoints(
   const matchLive = match?.status === "in_progress" || match?.status === "scheduled";
 
   useEffect(() => {
-    if (!matchId || !ready || pending.length === 0 || sendingRef.current) return;
+    if (!matchId || !ready || hold || pending.length === 0 || sendingRef.current) return;
     // The match finished or was cancelled on another device: nothing queued
     // can be applied any more.
     if (match && !matchLive) {
@@ -155,7 +180,7 @@ export function useQueuedPoints(
     // in the list) and passed through to scorePoint, which ignores it, so
     // re-running on every snapshot would only resend sooner.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchId, ready, pending, matchLive, retryTick, sending]);
+  }, [matchId, ready, hold, pending, matchLive, retryTick, sending]);
 
   const flush = useCallback(() => {
     attemptRef.current = 0;
@@ -173,11 +198,11 @@ export function useQueuedPoints(
     };
   }, [flush]);
 
-  const enqueue = useCallback((point: Omit<QueuedPoint, "queuedAt">) => {
+  const enqueue = useCallback((point: Omit<QueuedPoint, "queuedAt"> & { queuedAt?: number }) => {
     setQueue((current) =>
       current.some((existing) => existing.pointId === point.pointId)
         ? current
-        : [...current, { ...point, queuedAt: Date.now() }],
+        : mergeQueues(current, [{ ...point, queuedAt: point.queuedAt ?? Date.now() }]),
     );
   }, []);
 

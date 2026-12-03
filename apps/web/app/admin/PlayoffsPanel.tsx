@@ -46,12 +46,21 @@ const local = {
   bracketList: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: space.xl },
 } satisfies Record<string, CSSProperties>;
 
+/** What a leader can do with an undecided slot of a live bracket. */
+type SlotResolver = {
+  pending: boolean;
+  walkover: (slot: PlayoffSlot, winnerId: string) => void;
+  recreate: (slot: PlayoffSlot) => void;
+};
+
 function SlotCard({
   slot,
   names,
+  resolver,
 }: {
   slot: PlayoffSlot;
   names: Record<string, string> | Map<string, string>;
+  resolver?: SlotResolver;
 }): React.JSX.Element {
   const sides = (["player1", "player2"] as const).map((side) => {
     const id = side === "player1" ? slot.player1Id : slot.player2Id;
@@ -59,17 +68,45 @@ function SlotCard({
     return (
       <span key={side} style={{ ...(won ? local.winner : {}), ...(id ? {} : local.muted) }}>
         {slotSideLabel(slot, side, names)}
-        {won ? <span className="sr-only"> (won)</span> : null}
+        {won ? <span className="sr-only"> (won{slot.walkover ? " by walkover" : ""})</span> : null}
       </span>
     );
   });
+  const settleable = Boolean(resolver && slot.player1Id && slot.player2Id && !slot.winnerId);
   return (
     <li style={local.slot}>
       {sides}
+      {slot.walkover ? <span style={local.muted}>Walkover</span> : null}
       {slot.matchId ? (
         <Link href={`/matches/${encodeURIComponent(slot.matchId)}`} className="tl-link">
           Open match
         </Link>
+      ) : null}
+      {settleable && resolver ? (
+        <details>
+          <summary className="tl-link" style={{ cursor: "pointer" }}>
+            Settle without playing
+          </summary>
+          <div style={{ display: "grid", gap: space.xs, marginTop: space.xs }}>
+            {(["player1", "player2"] as const).map((side) => {
+              const id = (side === "player1" ? slot.player1Id : slot.player2Id) as string;
+              return (
+                <Button
+                  key={side}
+                  size="sm"
+                  variant="secondary"
+                  disabled={resolver.pending}
+                  onClick={() => resolver.walkover(slot, id)}
+                >
+                  Walkover to {slotSideLabel(slot, side, names)}
+                </Button>
+              );
+            })}
+            <Button size="sm" variant="secondary" disabled={resolver.pending} onClick={() => resolver.recreate(slot)}>
+              Create a new match
+            </Button>
+          </div>
+        </details>
       ) : null}
     </li>
   );
@@ -80,11 +117,13 @@ function BracketView({
   totalRounds,
   names,
   label,
+  resolver,
 }: {
   slots: PlayoffBracket["slots"];
   totalRounds: number;
   names: Record<string, string> | Map<string, string>;
   label: string;
+  resolver?: SlotResolver;
 }): React.JSX.Element {
   return (
     <div style={local.bracket} role="group" aria-label={label}>
@@ -93,7 +132,7 @@ function BracketView({
           <h4 style={local.roundTitle}>{playoffRoundName(index + 1, totalRounds)}</h4>
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: space.sm }}>
             {round.map((slot) => (
-              <SlotCard key={`${slot.round}-${slot.slot}`} slot={slot} names={names} />
+              <SlotCard key={`${slot.round}-${slot.slot}`} slot={slot} names={names} resolver={resolver} />
             ))}
           </ul>
         </section>
@@ -144,6 +183,38 @@ export function PlayoffsPanel({
       tone: "danger",
     });
     if (ok) await p.cancel.run(bracket.id);
+  }
+
+  function resolverFor(bracket: PlayoffBracket): SlotResolver | undefined {
+    if (bracket.status !== "in_progress") return undefined;
+    return {
+      pending: p.resolveSlot.pending,
+      walkover: (slot, winnerId) => {
+        const winnerName = bracket.playerNames[winnerId] ?? "That player";
+        void (async () => {
+          const ok = await confirm({
+            title: `Give ${winnerName} a walkover?`,
+            message:
+              "They move on without a result, as if they had won. The match between these two is cancelled if it hasn't been played. This can't be undone.",
+            confirmLabel: "Record walkover",
+            cancelLabel: "Go back",
+            tone: "danger",
+          });
+          if (ok) await p.resolveSlot.run(bracket.id, slot, { action: "walkover", winnerId, winnerName });
+        })();
+      },
+      recreate: (slot) => {
+        void (async () => {
+          const ok = await confirm({
+            title: "Create a new match for this slot?",
+            message:
+              "Use this when the slot's match was cancelled or deleted. A new match is scheduled for the same two players, and both are notified.",
+            confirmLabel: "Create match",
+          });
+          if (ok) await p.resolveSlot.run(bracket.id, slot, { action: "recreate" });
+        })();
+      },
+    };
   }
 
   return (
@@ -317,6 +388,11 @@ export function PlayoffsPanel({
           {p.cancel.error}
         </InlineAlert>
       ) : null}
+      {p.resolveSlot.error ? (
+        <InlineAlert tone="error" style={{ marginTop: space.lg }}>
+          {p.resolveSlot.error}
+        </InlineAlert>
+      ) : null}
 
       <h3 style={{ ...styles.subTitle, marginTop: space.xl }}>{seasonName} playoffs</h3>
       {p.bracketsError ? (
@@ -355,6 +431,7 @@ export function PlayoffsPanel({
                 totalRounds={bracket.totalRounds}
                 names={bracket.playerNames}
                 label={bracket.name}
+                resolver={resolverFor(bracket)}
               />
             </li>
           ))}

@@ -5,6 +5,8 @@ import {
   DEFAULT_FORMAT,
   EMPTY_STATS,
   applyPoint,
+  appendRecentPointId,
+  isPointAlreadyApplied,
   computeRankings,
   computeDoublesRankings,
   currentSeasonForDate,
@@ -543,11 +545,12 @@ export const scoreMatchPoint = functions.https.onCall(async (request) => {
         'Only match participants can score this match',
       );
     }
-    // A retry of the point applied last (its reply was lost, so the client
+    // A retry of a point already applied (its reply was lost, so the client
     // tried again) answers with the current score instead of scoring twice.
-    // This sits before the status check because that point may have ended the
-    // match.
-    if (pointId !== undefined && match.lastPointId === pointId) {
+    // The check covers the recent points too, not just the last one: another
+    // device may have scored since. This sits before the status check because
+    // that point may have ended the match.
+    if (pointId !== undefined && isPointAlreadyApplied(match, pointId)) {
       response = {
         nextScore: match.liveScore,
         ...(match.status === 'pending_report' && match.winner && { matchWinner: match.winner }),
@@ -581,7 +584,7 @@ export const scoreMatchPoint = functions.https.onCall(async (request) => {
         ...(match.matchDurationMs !== undefined && { matchDurationMs: match.matchDurationMs }),
       },
       ...(pointId !== undefined
-        ? { lastPointId: pointId }
+        ? { lastPointId: pointId, recentPointIds: appendRecentPointId(match.recentPointIds, pointId) }
         : { lastPointId: FieldValue.delete() as never }),
     };
 
