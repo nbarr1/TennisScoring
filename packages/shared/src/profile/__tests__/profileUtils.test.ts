@@ -2,6 +2,7 @@ import {
   addAvailabilitySlot,
   buildUserProfileUpdates,
   cycleAvailabilitySlotDay,
+  profileContactFields,
   removeAvailabilitySlot,
   updateAvailabilitySlot,
   validateAvailabilitySlots,
@@ -66,6 +67,37 @@ describe("profileUtils", () => {
         note: "Clay preferred",
       },
       divisionId: undefined,
+    });
+  });
+
+  describe("profileContactFields", () => {
+    const registered = {
+      email: " Ann@Example.com ",
+      phone: " 555-0100 ",
+      isRegistered: true,
+      contactPreferences: { allowEmail: true, allowSMS: true },
+    };
+
+    it("shares the email and phone the player allows", () => {
+      expect(profileContactFields(registered)).toEqual({
+        contactEmail: "ann@example.com",
+        contactPhone: "555-0100",
+      });
+      expect(
+        profileContactFields({ ...registered, contactPreferences: { allowEmail: true, allowSMS: false } }),
+      ).toEqual({ contactEmail: "ann@example.com" });
+      expect(
+        profileContactFields({ ...registered, contactPreferences: { allowEmail: false, allowSMS: true } }),
+      ).toEqual({ contactPhone: "555-0100" });
+    });
+
+    it("shares nothing without preferences, details, or consent", () => {
+      expect(profileContactFields(undefined)).toEqual({});
+      expect(profileContactFields({ ...registered, contactPreferences: undefined })).toEqual({});
+      expect(profileContactFields({ ...registered, email: "", phone: "  " })).toEqual({});
+      expect(profileContactFields({ ...registered, isRegistered: false })).toEqual({});
+      expect(profileContactFields({ ...registered, accountDeleted: true })).toEqual({});
+      expect(profileContactFields({ ...registered, mergedIntoUserId: "u2" })).toEqual({});
     });
   });
 });

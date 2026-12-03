@@ -99,6 +99,13 @@ export interface PublicProfile {
   role: UserRole;
   tutorialDone?: boolean;
   rankingSummary?: UserRankingSummary;
+  /**
+   * The email and phone the player lets their division see, mirrored from `users/{uid}`
+   * by the `syncProfileContact` trigger: the email only while `contactPreferences.allowEmail`
+   * is true, the phone only while `allowSMS` is true. Never written by clients.
+   */
+  contactEmail?: string;
+  contactPhone?: string;
   updatedAt: number;
 }
 

@@ -141,6 +141,48 @@ export async function ensureOwnUserDocument(firebaseUser: FirebaseUser): Promise
   return 'created';
 }
 
+/** One player's contact details as their profile shares them with the division. */
+export interface PlayerContact {
+  id: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+}
+
+/**
+ * The email and phone each of `userIds` shares on their profile, for reaching an
+ * opponent to schedule a match. A player shares only what their contact preferences
+ * allow (the `syncProfileContact` trigger writes the fields), and a profile the caller
+ * cannot read is left out rather than reported as an error. Players with nothing to
+ * share are left out too.
+ */
+export function usePlayerContacts(userIds: readonly string[]): PlayerContact[] {
+  const key = [...new Set(userIds.filter(Boolean))].sort().join('\u0000');
+  const [contacts, setContacts] = useState<Record<string, PlayerContact | null>>({});
+
+  useEffect(() => {
+    setContacts({});
+    if (!key) return;
+    const unsubs = key.split('\u0000').map((id) =>
+      onSnapshot(
+        profileDoc(id),
+        (snap) => {
+          const data = snap.exists() ? (snap.data() as PublicProfile) : null;
+          const contact =
+            data && (data.contactEmail || data.contactPhone)
+              ? { id, displayName: data.displayName, email: data.contactEmail, phone: data.contactPhone }
+              : null;
+          setContacts((current) => ({ ...current, [id]: contact }));
+        },
+        () => setContacts((current) => ({ ...current, [id]: null })),
+      ),
+    );
+    return () => unsubs.forEach((unsub) => unsub());
+  }, [key]);
+
+  return Object.values(contacts).filter((contact): contact is PlayerContact => contact !== null);
+}
+
 /** @deprecated Use usePrivateUser or usePublicProfile */
 export const useUserProfile = usePublicProfile;
 

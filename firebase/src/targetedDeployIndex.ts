@@ -44,3 +44,4 @@ export { submitFeedback } from './feedback/submitFeedback';
 
 export { sendInvite, getInvitePreview, acceptInvite } from './users/sendInvite';
 export { deleteAccount } from './users/deleteAccount';
+export { syncProfileContact } from './users/syncProfileContact';

@@ -123,3 +123,38 @@ export function buildUserProfileUpdates(
     divisionId: values.selectedDivisionId || undefined,
   };
 }
+
+/** The subset of a `users/{uid}` document that decides what its profile shares. */
+export interface ProfileContactSource {
+  email?: unknown;
+  phone?: unknown;
+  contactPreferences?: { allowEmail?: unknown; allowSMS?: unknown } | null;
+  isRegistered?: unknown;
+  accountDeleted?: unknown;
+  mergedIntoUserId?: unknown;
+}
+
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * The contact details a player's division may see on `profiles/{uid}`: their email
+ * while they allow email, their phone while they allow texts and calls. Nothing is
+ * shared for a roster placeholder (a leader typed those details, the person never
+ * agreed to share them), a deleted account, or a placeholder merged into another.
+ * Missing preferences share nothing.
+ */
+export function profileContactFields(
+  user: ProfileContactSource | null | undefined,
+): { contactEmail?: string; contactPhone?: string } {
+  if (!user) return {};
+  if (user.isRegistered === false || user.accountDeleted === true || user.mergedIntoUserId) return {};
+  const prefs = user.contactPreferences ?? {};
+  const contactEmail = prefs.allowEmail === true ? trimmedString(user.email)?.toLowerCase() : undefined;
+  const contactPhone = prefs.allowSMS === true ? trimmedString(user.phone) : undefined;
+  return {
+    ...(contactEmail ? { contactEmail } : {}),
+    ...(contactPhone ? { contactPhone } : {}),
+  };
+}
