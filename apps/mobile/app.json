@@ -40,12 +40,6 @@
           "icon": "./assets/monochrome-icon.png",
           "color": "#1a472a"
         }
-      ],
-      [
-        "expo-secure-store",
-        {
-          "faceIDPermission": "Allow Tennis League to use Face ID"
-        }
       ]
     ],
     "scheme": "tennisleague",
