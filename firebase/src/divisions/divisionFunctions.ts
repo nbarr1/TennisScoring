@@ -14,6 +14,7 @@ import {
 import type { DivisionMatchType, Match, PlayoffBracket } from '@tennis/shared';
 import { recalculateRankings } from '../matches/matchFunctions';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
+import { assertNotDemoAccount, isDemoAccount } from '../auth/demoAccount';
 
 if (!getApps().length) initializeApp();
 
@@ -150,6 +151,71 @@ function mayAdoptActiveDivision(
  */
 function isPlaceholderAccount(userData: FirebaseFirestore.DocumentData | undefined): boolean {
   return userData?.isRegistered === false && userData?.accountDeleted !== true;
+}
+
+/**
+ * Whether the account already belongs to the division by its owner's choice: it
+ * is on the roster or leads it (it joined by code or invite, or was rostered
+ * here before), or the division is its active one.
+ */
+function isDivisionMember(
+  divisionData: FirebaseFirestore.DocumentData | undefined,
+  divisionId: string,
+  userId: string,
+  userData: FirebaseFirestore.DocumentData | undefined,
+): boolean {
+  const playerIds: unknown[] = Array.isArray(divisionData?.playerIds) ? divisionData.playerIds : [];
+  const leaderIds: unknown[] = Array.isArray(divisionData?.leaderIds) ? divisionData.leaderIds : [];
+  return playerIds.includes(userId) || leaderIds.includes(userId) || userData?.divisionId === divisionId;
+}
+
+/**
+ * Whether a leader-side callable may put this account on the division's roster.
+ *
+ * Any verified account can lead a division of its own (createDivision), so a
+ * leader adding a registered account that has never joined would put a
+ * stranger's account on a roster, into a group chat, and in reach of match
+ * emails, without their say. A registered account joins through an invite or
+ * the join code; until then a leader works with a placeholder carrying the
+ * address, which the account takes over when it joins (claimPlaceholderByEmail,
+ * acceptInvite). Placeholders created in this division and accounts already in
+ * it are fair game. Admins can read every account anyway and are exempt.
+ */
+function mayRosterAccount(
+  callerIsAdmin: boolean,
+  divisionData: FirebaseFirestore.DocumentData | undefined,
+  divisionId: string,
+  userId: string,
+  userData: FirebaseFirestore.DocumentData | undefined,
+): boolean {
+  if (callerIsAdmin) return true;
+  if (isPlaceholderAccount(userData)) return userData?.divisionId === divisionId;
+  return isDivisionMember(divisionData, divisionId, userId, userData);
+}
+
+/**
+ * The account a leader means when they add a player by email, or null when a new
+ * placeholder should be created. A registered account counts only when the leader
+ * may roster it, so the answer never reveals whether an address belongs to a
+ * registered account in some other division: both cases get a placeholder.
+ */
+async function findRosterTargetByEmail(
+  db: FirebaseFirestore.Firestore,
+  input: {
+    callerIsAdmin: boolean;
+    divisionData: FirebaseFirestore.DocumentData | undefined;
+    divisionId: string;
+    email: string;
+  },
+): Promise<FirebaseFirestore.QueryDocumentSnapshot | null> {
+  const matches = await db.collection('users').where('email', '==', input.email).limit(20).get();
+  const usable = matches.docs.filter(
+    (doc) =>
+      doc.data().accountDeleted !== true &&
+      !doc.data().mergedIntoUserId &&
+      mayRosterAccount(input.callerIsAdmin, input.divisionData, input.divisionId, doc.id, doc.data()),
+  );
+  return usable.find((doc) => !isPlaceholderAccount(doc.data())) ?? usable[0] ?? null;
 }
 
 /**
@@ -357,7 +423,7 @@ async function requireDivisionLeaderOrAdmin(
     );
   }
 
-  return divisionSnap;
+  return Object.assign(divisionSnap, { callerIsAdmin: isAdmin });
 }
 
 
@@ -441,12 +507,61 @@ async function archivePriorMemberships(
   targets.forEach((docSnap) => {
     batch.set(
       docSnap.ref,
-      { status: 'removed', updatedAt: FieldValue.serverTimestamp() },
+      {
+        status: 'removed',
+        emailSnapshot: FieldValue.delete(),
+        phoneSnapshot: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
       { merge: true },
     );
   });
   await batch.commit();
   return targets.length;
+}
+
+/**
+ * The roster's copy of a player's email and phone, at
+ * `divisions/{divisionId}/memberContacts/{userId}`. The rules let only the
+ * division's leaders and admins read it. It replaces the `emailSnapshot` and
+ * `phoneSnapshot` fields membership documents used to carry, which every
+ * rostered player could read.
+ */
+export function memberContactRef(db: FirebaseFirestore.Firestore, divisionId: string, userId: string) {
+  return db.collection('divisions').doc(divisionId).collection('memberContacts').doc(userId);
+}
+
+async function writeMemberContact(
+  db: FirebaseFirestore.Firestore,
+  divisionId: string,
+  userId: string,
+  contact: { email?: string; phone?: string },
+): Promise<void> {
+  const email = contact.email ? normalizeEmail(contact.email) : '';
+  const phone = contact.phone?.trim() ?? '';
+  if (!email && !phone) return;
+  await memberContactRef(db, divisionId, userId).set(
+    {
+      userId,
+      divisionId,
+      ...(email ? { email } : {}),
+      ...(phone ? { phone } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
+async function readMemberContact(
+  db: FirebaseFirestore.Firestore,
+  divisionId: string,
+  userId: string,
+): Promise<{ email?: string; phone?: string }> {
+  const data = (await memberContactRef(db, divisionId, userId).get()).data() ?? {};
+  return {
+    ...(typeof data.email === 'string' ? { email: data.email } : {}),
+    ...(typeof data.phone === 'string' ? { phone: data.phone } : {}),
+  };
 }
 
 async function upsertMembershipDocument(
@@ -484,6 +599,7 @@ async function upsertMembershipDocument(
     .collection('memberships')
     .doc(membershipId);
   const snap = await ref.get();
+  await writeMemberContact(db, input.divisionId, input.userId, { email: input.email, phone: input.phone });
   await ref.set(
     {
       id: membershipId,
@@ -492,8 +608,11 @@ async function upsertMembershipDocument(
       divisionLevelId: input.divisionLevelId,
       userId: input.userId,
       displayNameSnapshot: input.displayName,
-      ...(input.email ? { emailSnapshot: normalizeEmail(input.email) } : {}),
-      ...(input.phone ? { phoneSnapshot: input.phone.trim() } : {}),
+      // Every rostered player can read membership documents, so contact details
+      // never go on them; they live in the leader-only memberContacts record.
+      // Deleting here also clears the copies older writes left behind.
+      emailSnapshot: FieldValue.delete(),
+      phoneSnapshot: FieldValue.delete(),
       role: input.role ?? 'player',
       status: input.status ?? 'active',
       source: input.source,
@@ -579,6 +698,7 @@ export async function transferPlaceholderRecords(
     .where('userId', '==', placeholderId)
     .where('status', 'in', [...ROSTERED_MEMBERSHIP_STATUSES])
     .get();
+  const placeholderContact = memberships.empty ? {} : await readMemberContact(db, divisionId, placeholderId);
   for (const membershipDoc of memberships.docs) {
     const membership = membershipDoc.data();
     if (typeof membership.seasonId !== 'string' || typeof membership.divisionLevelId !== 'string') continue;
@@ -588,8 +708,8 @@ export async function transferPlaceholderRecords(
       divisionLevelId: membership.divisionLevelId,
       userId: targetId,
       displayName: targetDisplayName || membership.displayNameSnapshot || targetId,
-      email: membership.emailSnapshot,
-      phone: membership.phoneSnapshot,
+      email: placeholderContact.email ?? membership.emailSnapshot,
+      phone: placeholderContact.phone ?? membership.phoneSnapshot,
       assignedBy: typeof membership.assignedBy === 'string' ? membership.assignedBy : targetId,
       source: 'registered_user',
       role: membership.role === 'division_leader' ? 'division_leader' : 'player',
@@ -605,6 +725,7 @@ export async function transferPlaceholderRecords(
 
 export const createDivision = onCall(callableOptions, async (request) => {
   assertVerifiedEmail(request.auth);
+  assertNotDemoAccount(request.auth, 'create divisions');
   if (!request.auth) {
     throw new HttpsError(
       'unauthenticated',
@@ -709,6 +830,17 @@ export const joinDivisionByCode = onCall(callableOptions, async (request) => {
 
   const divisionRef = snap.docs[0].ref;
   const division = snap.docs[0].data();
+  // The demo league is led by an account whose password is shared for tours. A real
+  // account in it would hand that leader its private user document, and a demo account
+  // in a real division would put a shared login on a real roster.
+  if ((division.isDemo === true) !== isDemoAccount(request.auth)) {
+    throw new HttpsError(
+      'permission-denied',
+      division.isDemo === true
+        ? 'The demo league is for demo accounts only.'
+        : "Demo accounts can't join a league division.",
+    );
+  }
 
   await db.runTransaction(async (tx) => {
     tx.update(divisionRef, {
@@ -801,6 +933,7 @@ async function claimPlaceholderByEmail(
 
 export const addPlayerToDivisionByEmail = onCall(callableOptions, async (request) => {
   assertVerifiedEmail(request.auth);
+  assertNotDemoAccount(request.auth, 'add players by email');
   if (!request.auth) {
     throw new HttpsError(
       'unauthenticated',
@@ -819,19 +952,26 @@ export const addPlayerToDivisionByEmail = onCall(callableOptions, async (request
   }
 
   const db = getFirestore();
-  await requireDivisionLeaderOrAdmin(db, request.auth.uid, safeDivisionId);
+  const divisionSnap = await requireDivisionLeaderOrAdmin(db, request.auth.uid, safeDivisionId);
 
-  const users = await db
-    .collection('users')
-    .where('email', '==', safeEmail)
-    .limit(1)
-    .get();
-  if (users.empty) {
-    throw new HttpsError('not-found', 'No user found with that email.');
+  // Only an account that already belongs to the division (or any account, for an admin)
+  // can be added this way. An unknown address and a registered account that hasn't joined
+  // get the same answer, so the callable can't be used to find out who has an account.
+  const target = await findRosterTargetByEmail(db, {
+    callerIsAdmin: divisionSnap.callerIsAdmin,
+    divisionData: divisionSnap.data(),
+    divisionId: safeDivisionId,
+    email: safeEmail,
+  });
+  if (!target || isPlaceholderAccount(target.data())) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Players join a division through an invite or its join code. Send them an invite instead.',
+    );
   }
 
-  const userId = users.docs[0].id;
-  const userData = users.docs[0].data();
+  const userId = target.id;
+  const userData = target.data();
   const adoptsDivision = mayAdoptActiveDivision(userData, safeDivisionId);
   await db.runTransaction(async (tx) => {
     tx.update(db.collection('divisions').doc(safeDivisionId), {
@@ -883,7 +1023,7 @@ export const addDivisionMemberPlaceholder = onCall(callableOptions, async (reque
       throw new HttpsError('invalid-argument', 'Division and name are required.');
     }
     const db = getFirestore();
-    await requireDivisionLeaderOrAdmin(db, uid, safeDivisionId);
+    const divisionSnap = await requireDivisionLeaderOrAdmin(db, uid, safeDivisionId);
     const maybeUpsertMembership = async (targetUserId: string, displayName: string, source: 'registered_user' | 'placeholder') => {
       if (!safeSeasonId || !safeDivisionLevelId) return undefined;
       return upsertMembershipDocument(db, {
@@ -898,11 +1038,19 @@ export const addDivisionMemberPlaceholder = onCall(callableOptions, async (reque
       });
     };
     if (safeEmail) {
-      const existing = await db.collection('users').where('email', '==', safeEmail).limit(1).get();
-      if (!existing.empty) {
-        const existingUserId = existing.docs[0].id;
-        const existingUserData = existing.docs[0].data();
-        const adoptsDivision = mayAdoptActiveDivision(existingUserData, safeDivisionId);
+      // A registered account that hasn't joined the division gets a placeholder like any
+      // unknown address; it takes the placeholder over when it accepts an invite or joins.
+      const existing = await findRosterTargetByEmail(db, {
+        callerIsAdmin: divisionSnap.callerIsAdmin,
+        divisionData: divisionSnap.data(),
+        divisionId: safeDivisionId,
+        email: safeEmail,
+      });
+      if (existing) {
+        const existingUserId = existing.id;
+        const existingUserData = existing.data();
+        const existingIsPlaceholder = isPlaceholderAccount(existingUserData);
+        const adoptsDivision = !existingIsPlaceholder && mayAdoptActiveDivision(existingUserData, safeDivisionId);
         await db.runTransaction(async (tx) => {
           tx.set(
             db.collection('divisions').doc(safeDivisionId),
@@ -935,7 +1083,11 @@ export const addDivisionMemberPlaceholder = onCall(callableOptions, async (reque
         });
         await addUserToDivisionChannel(db, safeDivisionId, existingUserId);
         const existingDisplayName = existingUserData?.displayName ?? safeName;
-        const membershipId = await maybeUpsertMembership(existingUserId, existingDisplayName, 'registered_user');
+        const membershipId = await maybeUpsertMembership(
+          existingUserId,
+          existingDisplayName,
+          existingIsPlaceholder ? 'placeholder' : 'registered_user',
+        );
         return { success: true, userId: existingUserId, createdPlaceholder: false, membershipId };
       }
     }
@@ -1572,7 +1724,7 @@ export const upsertDivisionMembership = onCall(callableOptions, async (request) 
   }
 
   const db = getFirestore();
-  await requireDivisionLeaderOrAdmin(db, request.auth.uid, safeDivisionId);
+  const divisionSnap = await requireDivisionLeaderOrAdmin(db, request.auth.uid, safeDivisionId);
   await assertDivisionLevel(db, safeDivisionId, safeSeasonId, safeLevelId);
 
   let targetUserId = safeUserId;
@@ -1589,15 +1741,28 @@ export const upsertDivisionMembership = onCall(callableOptions, async (request) 
     const userSnap = await db.collection('users').doc(targetUserId).get();
     if (!userSnap.exists) throw new HttpsError('not-found', 'Player not found.');
     const data = userSnap.data() ?? {};
+    if (!mayRosterAccount(divisionSnap.callerIsAdmin, divisionSnap.data(), safeDivisionId, targetUserId, data)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'That player hasn\'t joined this division. Send them an invite instead.',
+      );
+    }
     targetUserData = data;
     displayName = (typeof data.displayName === 'string' && data.displayName.trim()) || displayName;
     targetEmail = safeEmail || (typeof data.email === 'string' ? data.email : '');
     targetPhone = safePhone || (typeof data.phone === 'string' ? data.phone : undefined);
   } else if (safeEmail) {
-    const existing = await db.collection('users').where('email', '==', safeEmail).limit(1).get();
-    if (!existing.empty) {
-      targetUserId = existing.docs[0].id;
-      const data = existing.docs[0].data();
+    // As in addDivisionMemberPlaceholder: a registered account that hasn't joined gets a
+    // placeholder, exactly like an address nobody has signed up with.
+    const existing = await findRosterTargetByEmail(db, {
+      callerIsAdmin: divisionSnap.callerIsAdmin,
+      divisionData: divisionSnap.data(),
+      divisionId: safeDivisionId,
+      email: safeEmail,
+    });
+    if (existing) {
+      targetUserId = existing.id;
+      const data = existing.data();
       targetUserData = data;
       displayName = (typeof data.displayName === 'string' && data.displayName.trim()) || displayName;
       targetPhone = safePhone || (typeof data.phone === 'string' ? data.phone : undefined);
@@ -1761,6 +1926,8 @@ export const removeDivisionMembership = onCall(callableOptions, async (request) 
         // separately instead.
         removedBy: request.auth!.uid,
         removedAt: FieldValue.serverTimestamp(),
+        emailSnapshot: FieldValue.delete(),
+        phoneSnapshot: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
@@ -1811,6 +1978,8 @@ async function detachPlayerFromDivision(
         )
       : Promise.resolve(),
     removeUserFromDivisionChannel(db, divisionId, userId),
+    // Off every roster of the division, so its leaders no longer need the contact details.
+    memberContactRef(db, divisionId, userId).delete(),
   ]);
 }
 

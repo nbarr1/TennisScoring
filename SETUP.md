@@ -110,10 +110,12 @@ EXPO_PUBLIC_FIREBASE_MEASUREMENT_ID=""
 APP_BASE_URL="https://your-web-domain.example" # required in production; must be the web app's https:// origin
 ALLOWED_EMAIL_DOMAIN="" # fails closed: the onUserCreated blocking function REJECTS ALL self-registration while this is blank. Set it to a real domain (e.g. "yourcompany.com") before that function is live, or self-signup is completely disabled.
 GITHUB_OWNER="your-github-org-or-user"
-GITHUB_REPO="your-feedback-repo"
+GITHUB_REPO="your-feedback-repo" # must be a private repository: submitFeedback refuses to post to a public one
 GITHUB_API_URL="https://api.github.com"
 GITHUB_FEEDBACK_LABELS="feedback"
 ```
+
+Feedback becomes issues in `GITHUB_OWNER/GITHUB_REPO`. A player's note can carry anything they type, so `submitFeedback` asks GitHub whether that repository is private before opening an issue and fails with `failed-precondition` when it isn't. The issue never carries the sender's name, email, or user id; those stay in the `feedback/{id}` Firestore record the issue names.
 
 `APP_BASE_URL` is the origin that invite links and match emails point at. In production, `sendInvite` and `recordMatchOnBehalf` fail with `failed-precondition` when it is unset or does not start with `https://`; only the emulator and non-production runs fall back to `http://localhost:3000`. The targeted deploy workflow writes it from the `APP_BASE_URL` repository variable and stops before deploying when that variable is missing (see [Targeted Firebase Functions deploy](#targeted-firebase-functions-deploy)).
 
@@ -298,7 +300,7 @@ Required GitHub Actions variable:
 Optional GitHub Actions variables:
 
 - `GITHUB_OWNER`
-- `GITHUB_REPO`
+- `FEEDBACK_REPO`, a variable or a secret: the private repository feedback becomes issues in, as `repo` (owned by `GITHUB_OWNER`) or `owner/repo`. GitHub refuses variable and secret names that start with `GITHUB_`, so the workflow reads this name and writes it into the functions' `GITHUB_OWNER`/`GITHUB_REPO` params. When it is unset the workflow falls back to this repository, which is public, so feedback submissions are refused; the verify step warns about that without stopping the deploy.
 - `GITHUB_API_URL`
 - `GITHUB_FEEDBACK_LABELS`
 

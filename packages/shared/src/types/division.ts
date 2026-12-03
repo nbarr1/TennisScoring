@@ -45,14 +45,26 @@ export interface DivisionMembership {
   divisionLevelId: string;
   userId: string;
   displayNameSnapshot: string;
-  emailSnapshot?: string;
-  phoneSnapshot?: string;
   role: DivisionMembershipRole;
   status: DivisionMembershipStatus;
   source: DivisionMembershipSource;
   assignedBy: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * A rostered player's email and phone, at `divisions/{divisionId}/memberContacts/{userId}`.
+ * Only the division's leaders and admins can read it, which is why contact details are kept
+ * off `DivisionMembership`: every rostered player can read memberships. Written by Cloud
+ * Functions only.
+ */
+export interface DivisionMemberContact {
+  userId: string;
+  divisionId: string;
+  email?: string;
+  phone?: string;
+  updatedAt?: number;
 }
 
 export function divisionMembershipId(

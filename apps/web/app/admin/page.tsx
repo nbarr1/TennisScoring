@@ -22,6 +22,7 @@ import {
   exportDivisionCsv,
   useAuthUser,
   useDivisionLevels,
+  useDivisionMemberContacts,
   useDivisionMemberships,
   useDivisionRosteredSeasons,
   upsertDivisionMembership,
@@ -264,6 +265,10 @@ function AdminPage({
     error: seasonMembershipsError,
     retry: retrySeasonMemberships,
   } = useDivisionMemberships(division?.id, adminSeasonId, null, ROSTER_MEMBERSHIP_STATUSES);
+  // Email and phone for rostered players whose private user doc this account can't read
+  // (registered accounts active in another division). Leader-only, so it is fetched only once
+  // the access gate has let this account in.
+  const { contacts: memberContacts } = useDivisionMemberContacts(division?.id, viewer !== null);
   // Players move between divisions from one season to the next, so a player rostered only in
   // another season is not on this one: listing them here as unassigned is what put Fall-only
   // players on the Spring roster and the other way around.
@@ -1320,8 +1325,8 @@ function AdminPage({
         player: playerById.get(userId) ?? ({
           id: userId,
           displayName: membership.displayNameSnapshot,
-          email: membership.emailSnapshot ?? "",
-          phone: membership.phoneSnapshot,
+          email: memberContacts.get(userId)?.email ?? "",
+          phone: memberContacts.get(userId)?.phone,
           contactPreferences: { allowEmail: true, allowSMS: true, allowInApp: true },
           divisionId: membership.divisionId,
           role: membership.role === "division_leader" ? "division_leader" : "player",
@@ -1367,7 +1372,7 @@ function AdminPage({
         } satisfies User,
       }));
     return [...optimisticRows, ...membershipRows, ...legacyRows];
-  }, [division?.id, membershipsByUserId, pendingNewPlayers, playerById, players, rosteredSeasonsByUserId]);
+  }, [division?.id, memberContacts, membershipsByUserId, pendingNewPlayers, playerById, players, rosteredSeasonsByUserId]);
 
   /** Division players rostered in another season but not this one, offered for carrying over. */
   const otherSeasonRows: RosterRow[] = useMemo(() => {

@@ -314,6 +314,14 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Rostered players' email and phone, for the division's leaders. Membership
+      // documents are readable by every rostered player, so contact details live
+      // here instead (Cloud Functions only).
+      match /memberContacts/{userId} {
+        allow read: if isAuth() && (isAdmin() || isLeader(divisionId));
+        allow write: if false;
+      }
+
       // Rankings sub-collection (written by Cloud Functions)
       match /rankings/{userId} {
         allow read: if isAuth() && (
@@ -684,8 +692,9 @@ service cloud.firestore {
 
 
     // ---------- Feedback ----------
-    // Feedback is submitted through the submitFeedback Cloud Function and stored
-    // only as GitHub issues; no client Firestore access is allowed.
+    // Feedback is submitted through the submitFeedback Cloud Function. The issue
+    // it opens names a feedback/{id} record that holds the sender's uid and, when
+    // they allowed contact, their email; no client Firestore access is allowed.
     match /feedback/{feedbackId} {
       allow read, write: if false;
     }

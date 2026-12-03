@@ -34,6 +34,7 @@ pnpm check:firebase-rules    # Static guard against dangerous Firestore/Storage 
 pnpm check:mobile-codegen    # Run RN codegen over every autolinked native module (catches EAS-only failures)
 pnpm backfill:season-level   # One-off script: backfill division season/level data in Firestore
 pnpm backfill:profiles       # One-off script: backfill missing profiles/{uid} docs
+pnpm migrate:membership-contacts  # One-off script: move email/phone copies off membership docs into memberContacts; dry run without --write
 pnpm demo:seed               # Seed, reset (--reset), or remove (--remove) the sandbox demo league; dry run without --write (docs/demo-league.md)
 ```
 
@@ -177,7 +178,9 @@ Turbo enforces build order: `shared` → `firebase-client` → `web` / `mobile`.
 
 **`packages/firebase-client/src/collections.ts`** — typed Firestore collection/document refs and query helpers (`matchesCol`, `matchDoc`, `divisionMatchesQuery`, `completedDivisionMatchesQuery`, `divisionSeasonMatchesQuery` (one season of a division, newest first; uses the `divisionId, seasonId, createdAt desc` index and leaves out matches with no `seasonId`), `liveMatchesQuery`, `playerMatchesQuery`, `messageReportsCol`, `divisionMessageReportsQuery`).
 
-**`packages/firebase-client/src/divisions.ts`** — division-related Firestore helpers, including `useDivisionLevels`, `useDivisionMemberships`, `upsertDivisionLevel`, `upsertDivisionMembership`, and `removeDivisionMembership`.
+**`packages/firebase-client/src/divisions.ts`** — division-related Firestore helpers, including `useDivisionLevels`, `useDivisionMemberships`, `useDivisionMemberContacts` (leader-only email and phone, keyed by user id), `upsertDivisionLevel`, `upsertDivisionMembership`, and `removeDivisionMembership`.
+
+**Contact details never go on membership documents.** Every rostered player can read `divisions/{id}/memberships`, so a player's email and phone live in `divisions/{id}/memberContacts/{userId}` (`DivisionMemberContact`), which only the division's leaders and admins can read and only Cloud Functions write. `upsertMembershipDocument` writes the contact record and deletes the legacy `emailSnapshot`/`phoneSnapshot` fields on every write; detaching a player from the division deletes their record; `deleteAccount` scrubs both in every division the account was ever in (through a `memberships.userId` collection-group query, with a per-division fallback until that index is deployed). `scripts/move-membership-contacts.mjs` (`pnpm migrate:membership-contacts`) moved the copies that were already stored.
 
 `useDivisionMemberships(divisionId, seasonId, divisionLevelId?, statuses?)` defaults `statuses` to `['active']`, which is what the round-robin schedulers want. **A roster view must pass `['active', 'waitlisted']`.** A waitlisted player left out of the snapshot has no `membership` on their row, so they render as Unassigned, are counted in the "no division" warning, show Status `Active` in the detail panel, and — because the waitlist-preserving branch in the assignment handlers reads `row.membership?.status` — get silently flipped back to `active` by their next assignment.
 
@@ -190,6 +193,10 @@ Both membership hooks also return `error` and `retry`. **An errored empty list i
 **`packages/firebase-client/src/account.ts`** — `deleteAccountCallable()`, a thin wrapper around the `deleteAccount` Cloud Function callable.
 
 **`packages/firebase-client/src/feedback.ts`** — `submitFeedback()`, the client wrapper around the `submitFeedback` Cloud Function. Apps call this; they never talk to GitHub directly.
+
+**Feedback issues carry no personal data.** `firebase/src/feedback/submitFeedback.ts` writes only the `ISSUE_METADATA_KEYS` allow-list (source, path, platform, app version, and similar) into the issue, plus a `Feedback reference:` id. The sender's uid, division, and, only when they ticked "allow contact", their email and name go to `feedback/{id}` in Firestore, which the rules close to clients. Before opening an issue the function asks GitHub whether `GITHUB_REPO` is private and refuses (`failed-precondition`) if it isn't, since a player's note can carry anything they type. The web form's contact box starts unticked.
+
+**Demo accounts stay inside the demo league.** `firebase/src/auth/demoAccount.ts`'s `isDemoAccount()` recognizes the `demo-` uid prefix and the `demo: true` claim `pnpm demo:seed` sets. `createDivision`, `sendInvite`, `addPlayerToDivisionByEmail`, and `submitFeedback` refuse them; `joinDivisionByCode` refuses a demo account in a real division and a real account in an `isDemo` division; `recordMatchOnBehalf` sends no email for them.
 
 **`packages/firebase-client/src/schedule.ts`** — `previewRoundRobinSchedule()` (runs `generateRoundRobinSchedule()` from `@tennis/shared` entirely client-side, optionally pre-sorting by ranking, for an instant preview) and `publishRoundRobinSchedule()` (`httpsCallable` wrapper for the `publishRoundRobinSchedule` Cloud Function that actually writes the generated matches).
 
@@ -241,6 +248,8 @@ All Firestore reads go through these hooks; all writes go through operations exp
 
 **Division visibility.** App developers and admins read every division; anyone else reads the divisions they lead or play in (a past season's membership keeps a player in `playerIds` until they are taken off every season's roster) plus their own active division. The `divisions` rule is split: `get` may use `get()`-based helpers, but `list` must test `resource.data.leaderIds`/`playerIds` directly, because a query cannot run a `get()` of the documents it returns. A single read rule once denied every non-admin `leaderIds`/`playerIds` query.
 
+**Leader-side callables never roster a registered account that hasn't joined the division.** Any verified account can lead a division of its own (`createDivision`), so `mayRosterAccount()` lets a leader roster only accounts already in the division (in `playerIds`/`leaderIds`, or whose active division it is) and placeholders created in it; admins are exempt. `findRosterTargetByEmail()` gives an address that belongs to an account outside the division a placeholder, exactly as for an address nobody has signed up with, so adding a player never reveals who has an account; the account takes the placeholder over through `acceptInvite` or `joinDivisionByCode` (`claimPlaceholderByEmail`). `addPlayerToDivisionByEmail` refuses both cases with the same `failed-precondition`, and `upsertDivisionMembership` by `userId` refuses an outside account.
+
 **Leader-side callables never move a registered account between divisions.** Adding a player (by email, by uid, by merge, or by membership) puts them on the roster, but sets `users/{uid}.divisionId` only when the account has no active division yet or already names this one: leaders can read the private user doc of anyone whose `divisionId` names their division, so moving an account would hand over its email, phone, and push tokens. Joining another division is the account owner's call (an invite or a join code). Likewise only unregistered placeholders have their email or phone edited by `updateDivisionPlayerEmail`, `upsertDivisionMembership`, or `mergeDivisionPlayerRecords`. `createDivision` raises a `player` to `division_leader` but never demotes an admin or app developer, and stores the email from the sign-in token, not the request. `acceptInvite` hands a matching placeholder's matches and memberships to the new account (`transferPlaceholderRecords`) before marking it merged.
 
 `upsertDivisionMembership` requires a `divisionLevelId` — there is no "assign to no level" write. `removeDivisionMembership` is the counterpart (pass `divisionLevelId` to take a player out of one of their two levels and leave the other): it sets a season's **rostered** memberships (`active` *and* `waitlisted`; all levels, or one when `divisionLevelId` is supplied) to `status: 'removed'` instead of deleting them. Keeping the document preserves the audit trail and leaves historical records that reference it resolvable. A player with no rostered membership in *any* season of the division reads as **Unassigned** on the admin roster. One rostered only in another season is not on this season's roster at all (`useDivisionRosteredSeasons()` tells the two apart): the web roster lists them under the **Other seasons** filter, where assigning a level carries them into the selected season, and neither app counts them in the unassigned warning.
@@ -254,7 +263,7 @@ Three details are load-bearing:
 
 **`firebase/src/users/sendInvite.ts`** — invite callables: `sendInvite`, `getInvitePreview`, `acceptInvite`.
 
-**`firebase/src/users/deleteAccount.ts`** — `deleteAccount` HTTPS callable; the signed-in user deletes their own account. Blocks the call with `failed-precondition` if the caller currently leads a division (leadership must be transferred first). Scrubs PII from `users/{uid}` and `profiles/{uid}` (display name replaced with "Deleted User", email/phone/avatar/availability/FCM tokens cleared, `accountDeleted: true` set) rather than deleting the docs outright, so historical match/ranking records that reference the uid keep resolving instead of dangling; removes the uid from every division's `playerIds`, archives its rostered memberships, and removes it from division group chats (direct conversations are kept); then deletes the Firebase Auth user via the Admin SDK.
+**`firebase/src/users/deleteAccount.ts`** — `deleteAccount` HTTPS callable; the signed-in user deletes their own account. Blocks the call with `failed-precondition` if the caller currently leads a division (leadership must be transferred first). Scrubs PII from `users/{uid}` and `profiles/{uid}` (display name replaced with "Deleted User", email/phone/avatar/availability/FCM tokens cleared, `accountDeleted: true` set) rather than deleting the docs outright, so historical match/ranking records that reference the uid keep resolving instead of dangling; removes the uid from every division's `playerIds`, archives its rostered memberships, deletes its `memberContacts` records and any legacy contact copies on its memberships in every division, and removes it from division group chats (direct conversations are kept); then deletes the Firebase Auth user via the Admin SDK.
 
 **`firebase/src/messaging/moderationFunctions.ts`** — `resolveMessageReport` HTTPS callable; a division leader or admin dismisses a pending report, or removes the reported message and resolves it (with any other pending reports of the same message). Removal runs server-side because the rules cannot authorize a leader to delete from a direct conversation, which carries no `divisionId`.
 
@@ -490,7 +499,9 @@ NEXT_PUBLIC_SITE_URL
 # Cloud Functions only (firebase/.env.<PROJECT_ID>, written by the deploy workflow)
 APP_BASE_URL                 # required in production: https:// origin for invite and match links
 ALLOWED_EMAIL_DOMAIN         # onUserCreated sign-up domain; blank rejects every sign-up
-GITHUB_OWNER, GITHUB_REPO, GITHUB_API_URL, GITHUB_FEEDBACK_LABELS
+GITHUB_OWNER, GITHUB_REPO, GITHUB_API_URL, GITHUB_FEEDBACK_LABELS   # GITHUB_REPO must be private: submitFeedback refuses a public one.
+                             # The deploy workflow writes GITHUB_OWNER/GITHUB_REPO from the FEEDBACK_REPO variable or secret
+                             # (`repo` or `owner/repo`), since GitHub refuses names that start with GITHUB_
 
 # Firebase Functions secret storage only
 GITHUB_TOKEN

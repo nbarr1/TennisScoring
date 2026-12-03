@@ -306,6 +306,12 @@ async function ensureAccounts(auth, { rotatePasswords, write }) {
     const fields = { email: account.email, emailVerified: true, displayName: account.displayName, disabled: false, ...(password ? { password } : {}) };
     if (existing) await auth.updateUser(account.uid, fields);
     else await auth.createUser({ uid: account.uid, ...fields });
+    // The functions also recognize the `demo-` uid prefix; the claim marks the account in
+    // its token too, so the restrictions don't depend on the uid alone.
+    await auth.setCustomUserClaims(account.uid, { demo: true });
+    // A new password must end the sessions the old one opened: whoever held it during a
+    // tour keeps no access afterward.
+    if (existing && password) await auth.revokeRefreshTokens(account.uid);
     if (password) issued.push({ email: account.email, password, role: account.role });
   }
   return issued;
@@ -383,7 +389,6 @@ function seedOperations(db, season, now) {
       divisionLevelId: DEMO_LEVEL_ID,
       userId: person.uid,
       displayNameSnapshot: person.displayName,
-      ...(person.email ? { emailSnapshot: person.email } : {}),
       role: person.role === 'division_leader' ? 'division_leader' : 'player',
       status: 'active',
       source: person.registered ? 'registered_user' : 'placeholder',

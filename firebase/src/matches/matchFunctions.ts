@@ -41,6 +41,7 @@ import { inferMatchDivisionLevel, loadDivisionLevelResolver } from './matchLevel
 import { sendPushToUsers } from '../notifications/push';
 import { stampReportDeadline } from './appealFunctions';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
+import { isDemoAccount } from '../auth/demoAccount';
 
 if (!getApps().length) initializeApp();
 
@@ -1764,7 +1765,7 @@ export const recordMatchOnBehalf = functions.https.onCall(async (request) => {
       },
     };
     const doublesRef = await db.collection('matches').add(doublesMatchData);
-    if (notifyPlayers !== false) {
+    if (notifyPlayers !== false && !isDemoAccount(request.auth)) {
       await notifyPlayersMatchRecordedSafely(
         db,
         { id: doublesRef.id, ...doublesMatchData },
@@ -1833,7 +1834,8 @@ export const recordMatchOnBehalf = functions.https.onCall(async (request) => {
   };
 
   const matchRef = await db.collection('matches').add(matchData);
-  if (notifyPlayers !== false) {
+  // A demo leader can type any address onto a placeholder, so demo recordings send no mail.
+  if (notifyPlayers !== false && !isDemoAccount(request.auth)) {
     await notifyPlayersMatchRecordedSafely(db, { id: matchRef.id, ...matchData }, matchRef.id, actorName);
   }
 

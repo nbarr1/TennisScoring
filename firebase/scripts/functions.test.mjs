@@ -635,7 +635,7 @@ describe('division roster callables', () => {
     );
   });
 
-  describe('a registered account that belongs to another division', () => {
+  describe('a registered account that has not joined the division', () => {
     async function seedOutsider() {
       await seedRoster();
       await db.collection('users').doc('outsider').set({
@@ -650,33 +650,103 @@ describe('division roster callables', () => {
       });
     }
 
-    it('keeps its active division when added by email', async () => {
+    it('is not added by email, with the same answer as an unknown address', async () => {
       await seedOutsider();
-      await call('addPlayerToDivisionByEmail', { divisionId: DIVISION, email: 'Outsider@Example.com' });
+      const outsider = call('addPlayerToDivisionByEmail', { divisionId: DIVISION, email: 'Outsider@Example.com' });
+      await assert.rejects(outsider, { code: 'failed-precondition' });
+      const unknown = call('addPlayerToDivisionByEmail', { divisionId: DIVISION, email: 'nobody@example.com' });
+      await assert.rejects(unknown, { code: 'failed-precondition' });
+      const [outsiderError, unknownError] = await Promise.all([outsider.catch((e) => e), unknown.catch((e) => e)]);
+      assert.equal(outsiderError.message, unknownError.message, 'the answer does not say which address has an account');
+      assert.ok(!(await divisionDoc()).playerIds.includes('outsider'));
       assert.equal((await userDoc('outsider')).divisionId, 'divB');
-      assert.ok((await divisionDoc()).playerIds.includes('outsider'), 'it is still put on the roster');
     });
 
-    it('keeps its division and contact details when given a membership', async () => {
+    it('is not given a membership by id', async () => {
       await seedOutsider();
+      await assert.rejects(
+        call('upsertDivisionMembership', { divisionId: DIVISION, seasonId: SEASON, divisionLevelId: 'L1', userId: 'outsider' }),
+        { code: 'failed-precondition' },
+      );
+      assert.deepEqual(await rosteredLevels('outsider'), []);
+      assert.ok(!(await divisionDoc()).playerIds.includes('outsider'));
+    });
+
+    it('gets a placeholder when added by email, which it takes over by joining with the code', async () => {
+      await seedOutsider();
+      const added = await call('addDivisionMemberPlaceholder', {
+        divisionId: DIVISION,
+        name: 'Outsider',
+        email: 'outsider@example.com',
+        seasonId: SEASON,
+        divisionLevelId: 'L1',
+      });
+      assert.equal(added.createdPlaceholder, true, 'same result as an address nobody has signed up with');
+      assert.notEqual(added.userId, 'outsider');
+      assert.ok(!(await divisionDoc()).playerIds.includes('outsider'));
+      assert.ok(!(await chatParticipants()).includes('outsider'), 'nobody adds a stranger to the chat');
+      assert.equal((await userDoc('outsider')).divisionId, 'divB');
+
+      const byMembership = await call('upsertDivisionMembership', {
+        divisionId: DIVISION,
+        seasonId: SEASON,
+        divisionLevelId: 'L2',
+        email: 'outsider@example.com',
+      });
+      assert.equal(byMembership.userId, added.userId, 'the same placeholder is reused, never the account');
+
+      const outsiderAuth = { uid: 'outsider', token: { email: 'outsider@example.com', email_verified: true, name: 'Outsider' } };
+      await call('joinDivisionByCode', { inviteCode: 'ABCDEFGH' }, outsiderAuth);
+      assert.ok((await divisionDoc()).playerIds.includes('outsider'));
+      assert.deepEqual(await rosteredLevels('outsider'), ['L2'], 'the placeholder\'s membership moves to the account');
+    });
+
+    it('can be rostered by an admin', async () => {
+      await seedOutsider();
+      await db.collection('users').doc('admin').set({ id: 'admin', role: 'admin', email: 'admin@example.com' });
+      const adminAuth = { uid: 'admin', token: { email: 'admin@example.com', email_verified: true } };
+      await call('upsertDivisionMembership', { divisionId: DIVISION, seasonId: SEASON, divisionLevelId: 'L1', userId: 'outsider' }, adminAuth);
+      assert.deepEqual(await rosteredLevels('outsider'), ['L1']);
+      assert.equal((await userDoc('outsider')).divisionId, 'divB', 'an admin still never moves the active division');
+    });
+  });
+
+  describe('a registered account that joined, active in another division', () => {
+    async function seedMember() {
+      await seedRoster();
+      await db.collection('divisions').doc(DIVISION).update({ playerIds: ['p1', 'p2', 'member'] });
+      await db.collection('users').doc('member').set({
+        id: 'member',
+        displayName: 'Member',
+        email: 'member@example.com',
+        phone: '555-0100',
+        role: 'player',
+        divisionId: 'divB',
+        isRegistered: true,
+      });
+    }
+
+    it('keeps its division and contact details when given a membership', async () => {
+      await seedMember();
       await call('upsertDivisionMembership', {
         divisionId: DIVISION,
         seasonId: SEASON,
         divisionLevelId: 'L1',
-        userId: 'outsider',
+        userId: 'member',
         email: 'changed@example.com',
         phone: '555-0199',
       });
-      const user = await userDoc('outsider');
+      const user = await userDoc('member');
       assert.equal(user.divisionId, 'divB');
-      assert.equal(user.email, 'outsider@example.com');
+      assert.equal(user.email, 'member@example.com');
       assert.equal(user.phone, '555-0100');
-      assert.deepEqual(await rosteredLevels('outsider'), ['L1']);
+      assert.deepEqual(await rosteredLevels('member'), ['L1']);
     });
   });
 
-  it('adopts the division for an account that has none', async () => {
+  it('adopts the division for a member account that has no active division', async () => {
     await seedRoster();
+    await db.collection('divisions').doc(DIVISION).update({ playerIds: ['p1', 'p2', 'newcomer'] });
     await db.collection('users').doc('newcomer').set({
       id: 'newcomer',
       displayName: 'Newcomer',
@@ -686,6 +756,80 @@ describe('division roster callables', () => {
     });
     await call('addPlayerToDivisionByEmail', { divisionId: DIVISION, email: 'newcomer@example.com' });
     assert.equal((await userDoc('newcomer')).divisionId, DIVISION);
+  });
+
+  describe('contact details', () => {
+    const contactDoc = async (uid) =>
+      (await db.collection('divisions').doc(DIVISION).collection('memberContacts').doc(uid).get()).data();
+
+    it('go to the leader-only record, never onto the membership', async () => {
+      await seedRoster();
+      const { userId } = await call('upsertDivisionMembership', {
+        divisionId: DIVISION,
+        seasonId: SEASON,
+        divisionLevelId: 'L1',
+        name: 'Placeholder Pat',
+        email: 'Pat@Example.com',
+        phone: ' 555-0123 ',
+      });
+      const membership = (await membershipsCol().doc(membershipId(SEASON, 'L1', userId)).get()).data();
+      assert.equal(membership.emailSnapshot, undefined);
+      assert.equal(membership.phoneSnapshot, undefined);
+      assert.deepEqual(
+        { email: (await contactDoc(userId)).email, phone: (await contactDoc(userId)).phone },
+        { email: 'pat@example.com', phone: '555-0123' },
+      );
+    });
+
+    it('are cleared from a membership written before the change', async () => {
+      await seedRoster();
+      await seedMembership('p1', 'L1');
+      await membershipsCol().doc(membershipId(SEASON, 'L1', 'p1')).update({ emailSnapshot: 'p1@example.com', phoneSnapshot: '555' });
+      await call('upsertDivisionMembership', { divisionId: DIVISION, seasonId: SEASON, divisionLevelId: 'L1', userId: 'p1' });
+      const membership = (await membershipsCol().doc(membershipId(SEASON, 'L1', 'p1')).get()).data();
+      assert.equal(membership.emailSnapshot, undefined);
+      assert.equal(membership.phoneSnapshot, undefined);
+      assert.equal((await contactDoc('p1')).email, 'p1@example.com');
+    });
+
+    it('are deleted when the player leaves every roster of the division', async () => {
+      await seedRoster();
+      await call('upsertDivisionMembership', { divisionId: DIVISION, seasonId: SEASON, divisionLevelId: 'L1', userId: 'p1' });
+      assert.ok(await contactDoc('p1'));
+      await call('removeDivisionMembership', { divisionId: DIVISION, seasonId: SEASON, userId: 'p1' });
+      assert.equal(await contactDoc('p1'), undefined);
+    });
+  });
+
+  describe('demo accounts', () => {
+    const demoAuth = { uid: 'demo-leader', token: { email: 'demo-leader@example.com', email_verified: true } };
+
+    it('cannot create a division, invite, or add players by email', async () => {
+      await seedRoster();
+      await assert.rejects(call('createDivision', { name: 'Mine' }, demoAuth), { code: 'permission-denied' });
+      await assert.rejects(
+        call('sendInvite', { email: 'someone@example.com', name: 'Someone', divisionId: DIVISION }, demoAuth),
+        { code: 'permission-denied' },
+      );
+      await assert.rejects(
+        call('addPlayerToDivisionByEmail', { divisionId: DIVISION, email: 'p1@example.com' }, demoAuth),
+        { code: 'permission-denied' },
+      );
+    });
+
+    it('cannot join a real division, and a real account cannot join the demo league', async () => {
+      await seedRoster();
+      await db.collection('divisions').doc('demo-league').set({
+        name: 'Demo',
+        inviteCode: 'DEMODEMO',
+        leaderIds: ['demo-leader'],
+        playerIds: ['demo-leader'],
+        isDemo: true,
+      });
+      await assert.rejects(call('joinDivisionByCode', { inviteCode: 'ABCDEFGH' }, demoAuth), { code: 'permission-denied' });
+      await assert.rejects(call('joinDivisionByCode', { inviteCode: 'DEMODEMO' }), { code: 'permission-denied' });
+      assert.ok(!(await divisionDoc()).playerIds.includes('demo-leader'));
+    });
   });
 
   describe('removeDivisionMembership', () => {
@@ -1306,5 +1450,137 @@ describe('scoreMatchPoint duplicate check', () => {
     assert.deepEqual(live.liveScore.currentGame, { player1: '15', player2: '15' }, 'a-1 counted once');
     assert.deepEqual(live.recentPointIds, ['a-1', 'b-1']);
     assert.equal(live.lastPointId, 'b-1');
+  });
+});
+
+describe('account deletion', () => {
+  const { Auth } = require('firebase-admin/auth');
+  const membershipsOf = (divisionId) => db.collection('divisions').doc(divisionId).collection('memberships');
+  const contactOf = (divisionId, uid) =>
+    db.collection('divisions').doc(divisionId).collection('memberContacts').doc(uid);
+
+  it('scrubs contact copies from every division, including ones the account already left', async () => {
+    await seedPlayers(['p1', 'p2']);
+    await db.collection('divisions').doc('divOld').set({ name: 'Old', leaderIds: ['someone'], playerIds: [] });
+    await membershipsOf(DIVISION).doc('m-active').set({
+      userId: 'p1', seasonId: SEASON, divisionLevelId: 'L1', status: 'active',
+      emailSnapshot: 'p1@example.com', phoneSnapshot: '555-0100',
+    });
+    await membershipsOf('divOld').doc('m-old').set({
+      userId: 'p1', seasonId: '2025-H2', divisionLevelId: 'L0', status: 'removed',
+      emailSnapshot: 'p1@example.com', phoneSnapshot: '555-0100',
+    });
+    await contactOf(DIVISION, 'p1').set({ userId: 'p1', email: 'p1@example.com' });
+    await contactOf('divOld', 'p1').set({ userId: 'p1', email: 'p1@example.com' });
+
+    const original = Auth.prototype.deleteUser;
+    Auth.prototype.deleteUser = async () => {};
+    try {
+      await functions.deleteAccount.run({
+        auth: { uid: 'p1', token: { email: 'p1@example.com', email_verified: true } },
+        data: {},
+        rawRequest: {},
+      });
+    } finally {
+      Auth.prototype.deleteUser = original;
+    }
+
+    for (const [divisionId, id] of [[DIVISION, 'm-active'], ['divOld', 'm-old']]) {
+      const membership = (await membershipsOf(divisionId).doc(id).get()).data();
+      assert.equal(membership.emailSnapshot, undefined, `${divisionId} keeps no email copy`);
+      assert.equal(membership.phoneSnapshot, undefined, `${divisionId} keeps no phone copy`);
+      assert.equal(membership.status, 'removed');
+      assert.equal((await contactOf(divisionId, 'p1').get()).exists, false, `${divisionId} contact record is deleted`);
+    }
+  });
+});
+
+describe('feedback', () => {
+  const auth = { uid: 'p1', token: { email: 'p1@example.com', email_verified: true, name: 'Pat' } };
+  const metadata = {
+    source: 'web',
+    path: '/feedback',
+    allowContact: true,
+    userId: 'p1',
+    userEmail: 'p1@example.com',
+    userDisplayName: 'Pat',
+    divisionId: DIVISION,
+    screenContext: { note: 'private' },
+  };
+  let originalFetch;
+  let requests;
+
+  function stubGitHub({ repoIsPrivate }) {
+    requests = [];
+    globalThis.fetch = async (url, init = {}) => {
+      requests.push({ url: String(url), init });
+      if (!init.method || init.method === 'GET') {
+        return new Response(JSON.stringify({ private: repoIsPrivate }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ number: 7, html_url: 'https://github.com/o/r/issues/7' }), { status: 201 });
+    };
+  }
+
+  before(() => {
+    originalFetch = globalThis.fetch;
+    process.env.GITHUB_OWNER = 'o';
+    process.env.GITHUB_REPO = 'r';
+    process.env.GITHUB_TOKEN = 'token';
+  });
+  after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('refuses to post to a repository that is not private', async () => {
+    stubGitHub({ repoIsPrivate: false });
+    await assert.rejects(
+      functions.submitFeedback.run({ auth, data: { title: 'Bug', body: 'It broke', metadata }, rawRequest: {} }),
+      { code: 'failed-precondition' },
+    );
+    assert.equal(requests.filter((r) => r.init.method === 'POST').length, 0, 'no issue is opened');
+  });
+
+  it('keeps who sent it out of the issue and in the server-only record', async () => {
+    stubGitHub({ repoIsPrivate: true });
+    await functions.submitFeedback.run({ auth, data: { title: 'Bug', body: 'It broke', metadata }, rawRequest: {} });
+    const post = requests.find((r) => r.init.method === 'POST');
+    const { body } = JSON.parse(post.init.body);
+    // The reference is a random id, so leave it out of the search.
+    const visible = body.replace(/Feedback reference: \S+/, '');
+    for (const secret of ['p1@example.com', 'Pat', DIVISION, 'private', 'userId']) {
+      assert.ok(!visible.includes(secret), `the issue does not contain ${secret}`);
+    }
+    assert.match(body, /- path: \/feedback/);
+    const reference = body.match(/Feedback reference: (\S+)/)?.[1];
+    const record = (await db.collection('feedback').doc(reference).get()).data();
+    assert.equal(record.uid, 'p1');
+    assert.equal(record.email, 'p1@example.com');
+    assert.equal(record.issueNumber, 7);
+  });
+
+  it('stores no contact details when the player did not allow contact', async () => {
+    stubGitHub({ repoIsPrivate: true });
+    await functions.submitFeedback.run({
+      auth,
+      data: { title: 'Bug', body: 'It broke', metadata: { source: 'web', allowContact: false } },
+      rawRequest: {},
+    });
+    const { body } = JSON.parse(requests.find((r) => r.init.method === 'POST').init.body);
+    const reference = body.match(/Feedback reference: (\S+)/)?.[1];
+    const record = (await db.collection('feedback').doc(reference).get()).data();
+    assert.equal(record.email, undefined);
+    assert.equal(record.displayName, undefined);
+  });
+
+  it('refuses demo accounts', async () => {
+    stubGitHub({ repoIsPrivate: true });
+    await assert.rejects(
+      functions.submitFeedback.run({
+        auth: { uid: 'demo-player', token: { email_verified: true } },
+        data: { title: 'Bug', body: 'It broke' },
+        rawRequest: {},
+      }),
+      { code: 'permission-denied' },
+    );
   });
 });

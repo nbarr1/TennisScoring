@@ -2,6 +2,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { logger } from 'firebase-functions/v2';
 
 if (!getApps().length) initializeApp();
 
@@ -96,29 +97,64 @@ export const deleteAccount = onCall(async (request) => {
     .filter((doc) => doc.data().type === 'division')
     .forEach((doc) => batch.update(doc.ref, { participantIds: FieldValue.arrayRemove(uid) }));
 
-  const memberships = await Promise.all(
-    [...divisionIds].map((id) =>
-      db
-        .collection('divisions')
-        .doc(id)
-        .collection('memberships')
-        .where('userId', '==', uid)
-        .where('status', 'in', ['active', 'waitlisted'])
-        .get(),
-    ),
-  );
-  memberships
-    .flatMap((snap) => snap.docs)
-    .forEach((doc) =>
-      batch.set(
-        doc.ref,
-        { status: 'removed', removedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() },
-        { merge: true },
-      ),
+  // Every membership the account ever held, removed ones included, so the email and phone
+  // copies older writes left on them are scrubbed too. Divisions the account has already
+  // left are found through its memberships, since it is no longer in their playerIds.
+  const memberships = await findAccountMemberships(db, uid, divisionIds);
+  memberships.forEach((doc) => {
+    const status = doc.data().status;
+    batch.set(
+      doc.ref,
+      {
+        ...(status === 'active' || status === 'waitlisted'
+          ? { status: 'removed', removedAt: FieldValue.serverTimestamp() }
+          : {}),
+        emailSnapshot: FieldValue.delete(),
+        phoneSnapshot: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
     );
+  });
+  const contactDivisionIds = new Set([
+    ...divisionIds,
+    ...memberships.map((doc) => doc.ref.parent.parent?.id).filter((id): id is string => !!id),
+  ]);
+  contactDivisionIds.forEach((id) =>
+    batch.delete(db.collection('divisions').doc(id).collection('memberContacts').doc(uid)),
+  );
 
   await batch.commit();
   await getAuth().deleteUser(uid);
 
   return { success: true };
 });
+
+/**
+ * The account's membership documents in every division. The collection-group query
+ * needs the `memberships.userId` collection-group index in firestore.indexes.json;
+ * until that index is deployed it fails, and this falls back to the divisions the
+ * account is known to be in, so deletion never breaks on a missing index.
+ */
+async function findAccountMemberships(
+  db: FirebaseFirestore.Firestore,
+  uid: string,
+  divisionIds: Set<string>,
+): Promise<FirebaseFirestore.QueryDocumentSnapshot[]> {
+  const byPath = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  const perDivision = await Promise.all(
+    [...divisionIds].map((id) =>
+      db.collection('divisions').doc(id).collection('memberships').where('userId', '==', uid).get(),
+    ),
+  );
+  perDivision.flatMap((snap) => snap.docs).forEach((doc) => byPath.set(doc.ref.path, doc));
+  try {
+    const everywhere = await db.collectionGroup('memberships').where('userId', '==', uid).get();
+    everywhere.docs.forEach((doc) => byPath.set(doc.ref.path, doc));
+  } catch (error) {
+    logger.warn('deleteAccount: collection-group membership lookup failed; scrubbed known divisions only', {
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return [...byPath.values()];
+}

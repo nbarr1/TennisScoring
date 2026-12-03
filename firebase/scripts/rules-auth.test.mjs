@@ -817,6 +817,49 @@ describe('leader authority', () => {
   });
 });
 
+// Membership documents are readable by every rostered player, so players' email and
+// phone live in memberContacts, which only the division's leaders and admins can read.
+describe('member contact details', () => {
+  beforeEach(async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'divisions', DIVISION, 'memberContacts', 'p2'), {
+        userId: 'p2',
+        divisionId: DIVISION,
+        email: 'p2@example.com',
+        phone: '555-0100',
+      });
+      await setDoc(doc(db, 'users', 'admin'), { id: 'admin', displayName: 'admin', role: 'admin', divisionId: null });
+    });
+  });
+
+  it('lets the division leader and admins read them', async () => {
+    await assertSucceeds(getDoc(doc(as('leader'), 'divisions', DIVISION, 'memberContacts', 'p2')));
+    await assertSucceeds(getDocs(collection(as('leader'), 'divisions', DIVISION, 'memberContacts')));
+    await assertSucceeds(getDocs(collection(as('admin'), 'divisions', DIVISION, 'memberContacts')));
+  });
+
+  it('keeps them from other players, in the division or not', async () => {
+    await assertFails(getDoc(doc(as('p1'), 'divisions', DIVISION, 'memberContacts', 'p2')));
+    await assertFails(getDocs(collection(as('p1'), 'divisions', DIVISION, 'memberContacts')));
+    await assertFails(getDoc(doc(as('outsider'), 'divisions', DIVISION, 'memberContacts', 'p2')));
+  });
+
+  it('lets nobody write them from a client', async () => {
+    await assertFails(
+      setDoc(doc(as('leader'), 'divisions', DIVISION, 'memberContacts', 'p1'), { userId: 'p1', email: 'x@example.com' }),
+    );
+    await assertFails(
+      setDoc(doc(as('p1'), 'divisions', DIVISION, 'memberContacts', 'p1'), { userId: 'p1', email: 'x@example.com' }),
+    );
+  });
+
+  it('keeps server feedback records closed to clients', async () => {
+    await seed((db) => setDoc(doc(db, 'feedback', 'f1'), { uid: 'p1', email: 'p1@example.com' }));
+    await assertFails(getDoc(doc(as('p1'), 'feedback', 'f1')));
+    await assertFails(getDoc(doc(as('leader'), 'feedback', 'f1')));
+  });
+});
+
 // Who sees which divisions. App developers see every division, active or not, with its
 // roster, levels, memberships, and standings, whatever they lead or play in. Division
 // leaders see the divisions they lead and the ones they play in. Players see the divisions
