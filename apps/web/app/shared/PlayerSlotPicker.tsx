@@ -86,6 +86,7 @@ export function PlayerSlotPicker({
     };
     // Keyed on excludeKey rather than excludeIds so a new array identity each
     // render does not restart the search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchText, divisionId, selected, excludeKey, retryToken]);
 
   // Move focus after the slot switches between its search and selected forms.

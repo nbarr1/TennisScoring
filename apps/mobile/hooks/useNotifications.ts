@@ -74,5 +74,7 @@ export function useNotifications(userId: string | null | undefined) {
     });
 
     return () => tapSub.remove();
+    // expo-router's router is stable; listeners are re-registered per account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 }
