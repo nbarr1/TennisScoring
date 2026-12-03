@@ -12,7 +12,7 @@
     "build:targeted-deploy": "pnpm --filter @tennis/shared build && esbuild src/targetedDeployIndex.ts --bundle --platform=node --external:firebase-admin --external:firebase-admin/app --external:firebase-admin/auth --external:firebase-admin/firestore --external:firebase-admin/messaging --external:firebase-functions --external:firebase-functions/v2 --external:pdf-lib --outfile=lib/index.js --format=cjs",
     "build:full-deploy": "pnpm --filter @tennis/shared build && esbuild src/fullDeployIndex.ts --bundle --platform=node --external:firebase-admin --external:firebase-admin/app --external:firebase-admin/auth --external:firebase-admin/firestore --external:firebase-admin/messaging --external:firebase-functions --external:firebase-functions/v2 --external:pdf-lib --outfile=lib/index.js --format=cjs",
     "test:rules": "npx firebase-tools emulators:exec --only firestore,storage \"node ./scripts/rules-smoke.mjs && node --test ./scripts/rules-auth.test.mjs\"",
-    "test:functions": "pnpm build && npx firebase-tools emulators:exec --only firestore,storage --project demo-tennis-functions \"node --test ./scripts/functions.test.mjs\""
+    "test:functions": "pnpm build && npx firebase-tools emulators:exec --only firestore,storage --project demo-tennis-functions \"node --test --test-concurrency=1 ./scripts/functions.test.mjs ./scripts/callables.test.mjs\""
   },
   "main": "lib/index.js",
   "engines": {

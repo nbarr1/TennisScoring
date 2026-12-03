@@ -190,6 +190,7 @@ export function Dialog({
     const first = body ? focusableWithin(body)[0] : undefined;
     (explicit ?? marked ?? first ?? panel).focus();
     // Only on open; later re-renders must not steal focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mounted]);
 
   // Focus the safe choice when the discard question appears.

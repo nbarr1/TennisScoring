@@ -1,5 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import tsPlugin from '@typescript-eslint/eslint-plugin';
+import reactHooks from 'eslint-plugin-react-hooks';
+import nextPlugin from '@next/eslint-plugin-next';
 
 const commonGlobals = {
   console: 'readonly',
@@ -62,6 +64,40 @@ export default [
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-require-imports': 'off',
       'no-undef': 'off',
+    },
+  },
+  {
+    // Hook rules for every package that renders React. Only the two classic
+    // rules are on: the React Compiler rules in the plugin's v7 `recommended`
+    // preset assume code written for the compiler, which this repo isn't.
+    // exhaustive-deps is a warning while the existing dependency lists are
+    // reviewed; rules-of-hooks is an error from the start.
+    files: [
+      'apps/web/**/*.{js,jsx,ts,tsx}',
+      'apps/mobile/**/*.{js,jsx,ts,tsx}',
+      'packages/firebase-client/**/*.{ts,tsx}',
+    ],
+    plugins: {
+      'react-hooks': reactHooks,
+    },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+    },
+  },
+  {
+    // ESLint 10 reads only flat config, so apps/web/.eslintrc.json (which
+    // extended next/core-web-vitals) was ignored. These are the same rules.
+    files: ['apps/web/**/*.{js,jsx,ts,tsx}'],
+    plugins: {
+      '@next/next': nextPlugin,
+    },
+    rules: {
+      ...nextPlugin.configs.recommended.rules,
+      ...nextPlugin.configs['core-web-vitals'].rules,
+      // The web app uses the App Router only; this rule checks pages/ links
+      // and fails to find a pages directory.
+      '@next/next/no-html-link-for-pages': 'off',
     },
   },
 ];

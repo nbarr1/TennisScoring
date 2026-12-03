@@ -179,6 +179,7 @@ export function useQueuedPoints(
     // `match` is left out on purpose: it is read for its status (matchLive is
     // in the list) and passed through to scorePoint, which ignores it, so
     // re-running on every snapshot would only resend sooner.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchId, ready, hold, pending, matchLive, retryTick, sending]);
 
   const flush = useCallback(() => {

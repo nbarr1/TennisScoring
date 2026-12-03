@@ -25,7 +25,7 @@ Full-stack tennis league scoring application (currently at version 1.3.1, built 
 pnpm install               # Install all dependencies (--frozen-lockfile in CI)
 pnpm build                 # Build all packages in dependency order
 pnpm dev                   # Start all dev servers in parallel
-pnpm lint                  # Lint all packages
+pnpm lint                  # Lint all packages (one flat config, eslint.config.mjs; see Key Conventions → Lint)
 pnpm typecheck             # Type-check all packages
 pnpm test                  # Run tests (currently @tennis/shared only)
 pnpm clean                 # Remove all dist/build artifacts and node_modules
@@ -455,6 +455,10 @@ Two things are load-bearing:
 - Shared types live in `packages/shared/src/types/` — import from `@tennis/shared`, never duplicate.
 - `firebase-client` exports are the only sanctioned way to read/write Firestore from apps.
 
+### Lint
+
+The root `eslint.config.mjs` is the only ESLint config: ESLint 10 reads flat config alone, so the `.eslintrc.json` files that used to sit at the root and in `apps/web` were ignored and have been removed. It enables `react-hooks/rules-of-hooks` (error) and `react-hooks/exhaustive-deps` (warning) for `apps/web`, `apps/mobile`, and `packages/firebase-client`, and the `@next/next` recommended and Core Web Vitals rules for `apps/web`. Only those two hook rules are on: the React Compiler rules in `eslint-plugin-react-hooks` 7's `recommended` preset assume code written for the compiler. A dependency list that leaves something out on purpose carries a comment saying why above an `eslint-disable-next-line react-hooks/exhaustive-deps`. The web lint covers `app/`, `lib/`, and `middleware.ts`; the mobile lint covers `app/`, `components/`, `hooks/`, `theme/`, `store/`, and `modules/`. A new top-level source folder in either app needs adding to its `lint` script.
+
 ### Build tooling
 
 Both `packages/shared` and `packages/firebase-client` use custom `scripts/tsup-build.mjs` wrappers that resolve the `tsup` CLI from either the package's own `node_modules` or the workspace root. Similarly, `apps/web` uses `scripts/next-build.mjs` to locate the Next.js CLI robustly across hoisted/non-hoisted Vercel install layouts. Do not replace these with bare `tsup` or `next build` calls in `package.json` scripts.
@@ -505,6 +509,7 @@ See `SETUP.md`, `.env.example`, and `apps/mobile/.env.example` for the full setu
 - The Swift package `apps/mobile/ios/TennisKit` carries XCTest suites for `TennisCore` (the engine ports, tolerant Firestore decoding, the watch messages) and `TennisAppModel` (the view models, driven by the in-memory `DemoBackend`). `native-mobile.yml` runs them on macOS, the Foundation the app ships on (string comparison differs from Linux's). `pnpm ios:test` runs them locally.
 - The Android module carries Kotlin unit tests (`apps/mobile/android/app/src/test/`) for the score engine, ranking engine, and Wear protocol. `ci.yml`'s `mobile_native` job runs them (`:app:testReleaseUnitTest`); `pnpm android:test` runs them locally, after `pnpm install`.
 - `firebase/scripts/functions.test.mjs` calls the built bundle's handlers through each function's `run()` with the Admin SDK pointed at the emulators: ranking recalculation (including two confirmations racing), report PDF generation, `recordMatchOnBehalf`, and the roster callables (`upsertDivisionMembership`, `removeDivisionMembership`, `addPlayerToDivisionByEmail`), including the waitlisted-membership, detach-on-removal, and never-move-a-registered-account behavior described under `divisionFunctions.ts`. It also covers match reminders (once per start time, again after a postponement) and playoff brackets (seeding, byes, advancement through to a champion, ignoring a repeated or foreign trigger, and cancellation). Because `firebase-admin` is external to the bundle, a test can patch `Query.prototype.get` or `Messaging.prototype.sendEachForMulticast` to hold a read or fail a send.
+- `firebase/scripts/callables.test.mjs` drives `scoreMatchPoint` (a retried `pointId` answers with the current score rather than scoring twice, including the point that ended the match; either doubles partner may score; non-participants and finished matches are refused), `deleteAccount` (the PII scrub, leaving every division roster and group chat while keeping direct conversations, archiving rostered memberships, and refusing a division leader; `Auth.prototype.deleteUser` is stubbed because no Auth emulator runs), and `acceptInvite` (joining the invite's division, handing a placeholder's matches and memberships to the new account, email matching, expiry, single use, and the rate limit). `test:functions` runs it after `functions.test.mjs` with `--test-concurrency=1`, since both files clear the same emulator.
 - Tests that reproduce a known, unfixed bug (in `rules-auth.test.mjs` and `functions.test.mjs`) are marked with `knownBug(...)`, which sets node:test's `todo`: they run and report, but do not fail CI. When the fix lands, remove the marker so a regression fails again.
 - Test runner: Jest 30 + ts-jest 29. Build tool: tsup 8.
 - Add tests when modifying scoring or ranking logic — the score engine is extensively tested.
