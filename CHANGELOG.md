@@ -17,11 +17,14 @@
 ### Changed
 - Standings on the web dashboard and the mobile Standings screen open on the player's singles level, and switching the format to Doubles opens on their doubles level. Match forms default to the player's singles level.
 - A singles result recorded without a level is filed under the singles level both players share when they also share a doubles level. Before, sharing two levels left the result with no level.
+- `apps/web/tsconfig.json` turns off `declaration` and `declarationMap`, which it inherited from the base config. The web app never emits declarations (`noEmit`), but with them on, `tsc` refused to infer the admin `styles` object's type once `@types/react` 19.3 arrived (TS7056 in Dependabot's monorepo-npm group).
 
 No data migration is needed: until now the server kept at most one rostered membership per player per season, and that is still within the new limit.
 
 ### Security
 - Cleared the advisories that failed the dependency audit in CI. `next` and `eslint-config-next` move from 16.4.1 to 16.4.6, a patch release within 16.4. Root overrides raise `cross-spawn` 7 to `^7.1.0` (GHSA-ghv9-86vm-4v8m, critical), `glob` 14 to `^14.0.6`, `node-forge` to `>=1.4.3`, and `fast-xml-parser` to `>=5.12.0`.
+- Cleared the advisories that failed the audit gate again on December 2, 2026. Root overrides raise `websocket-driver` to `>=0.8.1` (one critical and four high advisories, reached through `faye-websocket` under the Firebase SDKs), `ws` to `>=8.23.0`, and `terser` to `>=5.51.3`. The `minimatch` override now covers the 11.x line (`minimatch@>=9 <12` to `^11.0.8`), which ESLint and typescript-eslint pull directly. `zod` 3, used only by the Expo CLI's dev-tools plugin schemas, is overridden to `^4.6.6` (GHSA-mrhx-c7xc-m3w5 has no zod 3 fix); those schemas use only APIs that zod 4 keeps.
+- The Android app no longer requests the camera or legacy storage permissions, and iOS builds no longer carry a Face ID usage string. They came from `expo-image-picker` and `expo-secure-store`, which nothing in the app imports. `expo-auth-session` and `expo-crypto`, left over from the retired PingID sign-in, are removed too, along with an unused Babel 8 plugin (`@babel/plugin-transform-modules-commonjs` 8) that sat beside the Babel 7 toolchain.
 
 ## [1.3.1] — 2026-11-03
 
