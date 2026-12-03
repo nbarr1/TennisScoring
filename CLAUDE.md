@@ -495,7 +495,9 @@ NEXT_PUBLIC_SITE_URL
 # Cloud Functions only (firebase/.env.<PROJECT_ID>, written by the deploy workflow)
 APP_BASE_URL                 # required in production: https:// origin for invite and match links
 ALLOWED_EMAIL_DOMAIN         # onUserCreated sign-up domain; blank rejects every sign-up
-GITHUB_OWNER, GITHUB_REPO, GITHUB_API_URL, GITHUB_FEEDBACK_LABELS   # GITHUB_REPO must be private: submitFeedback refuses a public one
+GITHUB_OWNER, GITHUB_REPO, GITHUB_API_URL, GITHUB_FEEDBACK_LABELS   # GITHUB_REPO must be private: submitFeedback refuses a public one.
+                             # The deploy workflow writes GITHUB_OWNER/GITHUB_REPO from the FEEDBACK_REPO variable or secret
+                             # (`repo` or `owner/repo`), since GitHub refuses names that start with GITHUB_
 
 # Firebase Functions secret storage only
 GITHUB_TOKEN

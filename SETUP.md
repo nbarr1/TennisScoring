@@ -300,7 +300,7 @@ Required GitHub Actions variable:
 Optional GitHub Actions variables:
 
 - `GITHUB_OWNER`
-- `GITHUB_REPO` (when unset, the workflow uses this repository's name; point it at a private repository, since feedback refuses a public one)
+- `FEEDBACK_REPO`, a variable or a secret: the private repository feedback becomes issues in, as `repo` (owned by `GITHUB_OWNER`) or `owner/repo`. GitHub refuses variable and secret names that start with `GITHUB_`, so the workflow reads this name and writes it into the functions' `GITHUB_OWNER`/`GITHUB_REPO` params. When it is unset the workflow falls back to this repository, which is public, so feedback submissions are refused; the verify step warns about that without stopping the deploy.
 - `GITHUB_API_URL`
 - `GITHUB_FEEDBACK_LABELS`
 
