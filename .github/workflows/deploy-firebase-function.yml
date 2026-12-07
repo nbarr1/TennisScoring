@@ -113,6 +113,15 @@ jobs:
           set -euo pipefail
 
           : "${FIREBASE_PROJECT_ID:?FIREBASE_PROJECT_ID is required}"
+          # A secret pasted into GitHub often carries a trailing newline, or is the repository's
+          # URL rather than `owner/repo`; either one turns the issues URL into a 404 that reads
+          # exactly like a token without access. Normalize the way the dotenv step below does.
+          FEEDBACK_REPO="$(printf '%s' "$FEEDBACK_REPO" | tr -d '[:space:]')"
+          FEEDBACK_REPO="${FEEDBACK_REPO#https://}"
+          FEEDBACK_REPO="${FEEDBACK_REPO#http://}"
+          FEEDBACK_REPO="${FEEDBACK_REPO#github.com/}"
+          FEEDBACK_REPO="${FEEDBACK_REPO%/}"
+          FEEDBACK_REPO="${FEEDBACK_REPO%.git}"
           : "${FEEDBACK_REPO:?FEEDBACK_REPO could not be resolved}"
           if [[ "$FEEDBACK_REPO" == */* ]]; then
             GITHUB_OWNER="${FEEDBACK_REPO%%/*}"
@@ -121,14 +130,31 @@ jobs:
             GITHUB_REPO="$FEEDBACK_REPO"
           fi
           : "${GITHUB_OWNER:?GITHUB_OWNER could not be resolved}"
+          if [[ "$GITHUB_REPO" == */* ]]; then
+            echo "FEEDBACK_REPO must be \`repo\` or \`owner/repo\`; it has more than one slash." >&2
+            exit 1
+          fi
 
           gcloud secrets describe GITHUB_TOKEN \
             --project "$FIREBASE_PROJECT_ID" \
             --format='value(name)' > /dev/null
 
+          # Which version "latest" resolves to, so a token added to another project or left
+          # disabled shows up here instead of as a mystery 404. Neither field is sensitive.
+          gcloud secrets versions describe latest \
+            --secret GITHUB_TOKEN \
+            --project "$FIREBASE_PROJECT_ID" \
+            --format='value(name.basename(),createTime)' \
+            | awk '{ print "Using GITHUB_TOKEN version " $1 ", created " $2 }'
+
           token="$(gcloud secrets versions access latest \
             --secret GITHUB_TOKEN \
-            --project "$FIREBASE_PROJECT_ID")"
+            --project "$FIREBASE_PROJECT_ID" | tr -d '[:space:]')"
+          case "$token" in
+            github_pat_*) echo "GITHUB_TOKEN is a fine-grained personal access token." ;;
+            ghp_*) echo "GITHUB_TOKEN is a classic personal access token." ;;
+            *) echo "GITHUB_TOKEN is not a personal access token (unrecognized prefix)." ;;
+          esac
 
           response_file="$(mktemp)"
           status="$(curl --silent --show-error --location \
@@ -178,7 +204,14 @@ jobs:
 
           // FEEDBACK_REPO is `repo` or `owner/repo`; the functions read it as the
           // GITHUB_OWNER and GITHUB_REPO params.
-          const feedbackRepo = (process.env.FEEDBACK_REPO || '').trim();
+          // Normalized the same way as the verify step: no whitespace, and a pasted
+          // repository URL or `.git` suffix reduced to `owner/repo`.
+          const feedbackRepo = (process.env.FEEDBACK_REPO || '')
+            .replace(/\s+/g, '')
+            .replace(/^https?:\/\//, '')
+            .replace(/^github\.com\//, '')
+            .replace(/\/$/, '')
+            .replace(/\.git$/, '');
           const slash = feedbackRepo.indexOf('/');
           if (slash >= 0) {
             process.env.GITHUB_OWNER = feedbackRepo.slice(0, slash);
