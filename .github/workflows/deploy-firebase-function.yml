@@ -331,9 +331,15 @@ jobs:
           set -euo pipefail
 
           : "${DEPLOY_FUNCTIONS:?DEPLOY_FUNCTIONS was not set by the previous step}"
+          # --force answers the CLI's confirmation for a function with a retry (failure)
+          # policy, which it otherwise refuses to deploy non-interactively.
+          # onPlayoffMatchUpdate retries on purpose: a slot that already recorded its winner
+          # ignores a repeat. With --only, --force cannot delete anything outside the list,
+          # and the previous step checked every listed name exists in the bundle.
           npx firebase-tools deploy \
             --only "functions:${DEPLOY_FUNCTIONS//,/\,functions:}" \
-            --project "$FIREBASE_PROJECT_ID"
+            --project "$FIREBASE_PROJECT_ID" \
+            --force
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           GITHUB_OWNER: ${{ vars.GITHUB_OWNER || github.repository_owner }}
