@@ -643,6 +643,12 @@ export default function MatchesPage(): React.JSX.Element {
           )}
         </div>
 
+        <p style={styles.guideLine}>
+          <Link href="/matches/live-scoring" className="tl-link" style={styles.guideLink}>
+            How live scoring works in the mobile app
+          </Link>
+        </p>
+
         <div
           role="group"
           aria-label="Show division matches from"
@@ -1956,6 +1962,9 @@ const styles: Record<string, CSSProperties> = {
   pageTitle: { ...type.display, color: color.clubhouseGreen, margin: 0 },
   titleActions: { display: "flex", gap: space.md, flexWrap: "wrap" },
   iosTitleActions: { width: "100%" },
+  // Pulled up toward the title row, whose bottom margin sizes the gap to the filters.
+  guideLine: { ...type.bodySmall, margin: `-${space.md}px 0 ${space.xl}px` },
+  guideLink: { color: color.clubhouseGreen, fontWeight: 600 },
 
   filterBar: { display: "flex", gap: space.md, flexWrap: "wrap", marginBottom: space.xxl },
   filterField: { flex: "1 1 200px", maxWidth: 280 },
