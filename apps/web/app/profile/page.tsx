@@ -2,6 +2,8 @@
 
 export const dynamic = "force-dynamic";
 
+import Link from "next/link";
+import { DivisionSwitcher } from "../shared/DivisionSwitcher";
 import { AppNav, appNavStyles } from "../shared/AppNav";
 import { IconBellRinging, IconPlus, IconTrash } from "@tabler/icons-react";
 import { cloneElement, useEffect, useMemo, useRef, useState } from "react";
@@ -425,7 +427,7 @@ export default function ProfilePage(): React.JSX.Element {
         deletePasswordRef.current?.select();
       } else if (code === "functions/failed-precondition") {
         setDeleteError(
-          "You lead a division. Transfer division leadership to another player, then delete your account.",
+          "You lead a division. On Admin, open another player and make them a leader, then step down, and delete your account.",
         );
       } else if (code === "auth/too-many-requests") {
         setDeleteError("Too many attempts. Wait a few minutes and try again.");
@@ -600,17 +602,22 @@ export default function ProfilePage(): React.JSX.Element {
                 </select>
               </Field>
             ) : (
-              <Field
-                label="Active division"
-                id="profile-division"
-                hint={
-                  divisionOptions.length > 1
-                    ? "Your dashboard, matches, and division chat show this division. To make another of your divisions the active one, ask an app administrator."
-                    : "Your dashboard, matches, and division chat show this division."
-                }
-              >
-                <input id="profile-division" readOnly value={activeDivisionName} style={styles.readOnlyInput} />
-              </Field>
+              divisionOptions.length > 1 ? (
+                <div>
+                  <DivisionSwitcher uid={firebaseUser?.uid} activeDivisionId={user.divisionId} />
+                  <p style={styles.helper}>
+                    Your dashboard and Matches show your active division. It changes as soon as you pick one.
+                  </p>
+                </div>
+              ) : (
+                <Field
+                  label="Active division"
+                  id="profile-division"
+                  hint="Your dashboard, matches, and division chat show this division."
+                >
+                  <input id="profile-division" readOnly value={activeDivisionName} style={styles.readOnlyInput} />
+                </Field>
+              )
             )}
           </section>
 
@@ -830,7 +837,8 @@ export default function ProfilePage(): React.JSX.Element {
           </h2>
           <p style={styles.helperInk}>
             Permanently deletes your account and personal details. This can&apos;t be undone. If you lead a division,
-            transfer leadership to another player first.
+            hand it over first: on <Link href="/admin" className="tl-link">Admin</Link>, open another player, make
+            them a leader, then step down.
           </p>
           <Button variant="danger" onClick={openDeleteDialog}>
             Delete account…

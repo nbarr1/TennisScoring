@@ -3,6 +3,8 @@
 export const dynamic = "force-dynamic";
 
 import { AppNav, appNavStyles } from "../shared/AppNav";
+import { DivisionSwitcher } from "../shared/DivisionSwitcher";
+import { BracketView } from "../admin/PlayoffsPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -25,11 +27,13 @@ import {
   useDivisionLevels,
   useDivisionMemberships,
   usePlayerMatches,
+  useDivision,
+  usePlayoffBrackets,
 } from "@tennis/firebase-client";
 import {
   canRespondToReport,
-  currentSeasonForDate,
-  defaultSeasonOptions,
+  divisionCurrentSeason,
+  seasonOptionsWithData,
   opposingSide,
   sideDisplayName,
   sideOfPlayer,
@@ -101,14 +105,25 @@ export default function DashboardPage(): React.JSX.Element {
   const uid = firebaseUser?.uid ?? null;
   const { profile, loading: profileLoading } = useUserProfile(uid);
   const { divisionId, loading: divisionLoading } = useActiveDivisionId(uid, profile?.divisionId);
-  const currentSeason = useMemo(() => currentSeasonForDate(), []);
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
-  const [selectedSeasonId, setSelectedSeasonId] = useState(currentSeason.id);
+  const { division } = useDivision(divisionId);
+  // The season the division's leaders marked current, or the calendar season.
+  const currentSeason = divisionCurrentSeason(division);
+  const [chosenSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const selectedSeasonId = chosenSeasonId ?? currentSeason.id;
   const [selectedLevelId, setSelectedLevelId] = useState("all");
   const [matchTypeFilter, setMatchTypeFilter] = useState<DivisionMatchType>("singles");
   const [standingsReloadKey, setStandingsReloadKey] = useState(0);
   const [matchesReloadKey, setMatchesReloadKey] = useState(0);
   const { levels: divisionLevels } = useDivisionLevels(divisionId);
+  const seasonOptions = useMemo(
+    () => seasonOptionsWithData([...divisionLevels.map((level) => level.seasonId), division?.activeSeasonId]),
+    [divisionLevels, division?.activeSeasonId],
+  );
+  const { brackets } = usePlayoffBrackets(divisionId, selectedSeasonId);
+  // A switch of division starts over on that division's current season.
+  useEffect(() => {
+    setSelectedSeasonId(null);
+  }, [divisionId]);
   const { memberships: seasonMemberships } = useDivisionMemberships(
     divisionId,
     selectedSeasonId,
@@ -193,8 +208,10 @@ export default function DashboardPage(): React.JSX.Element {
           key: m.id,
           icon: <IconCalendarEvent size={22} aria-hidden="true" />,
           title: `${opponent} proposed a match`,
-          detail: `${formatWhen(m.scheduledAt)}. Accept or decline the proposal on Matches.`,
-          href: "/matches",
+          detail: `${formatWhen(m.scheduledAt)}. Accept or decline the proposal.`,
+          // The match page, not the list: Matches shows only the active division's
+          // proposals, and this one may be from another of the player's divisions.
+          href: `/matches/${m.id}`,
           actionLabel: "Respond to proposal",
         });
       } else if (m.status === "pending_report" && !m.reportSubmission) {
@@ -226,7 +243,7 @@ export default function DashboardPage(): React.JSX.Element {
           key: m.id,
           icon: <IconCalendarEvent size={18} aria-hidden="true" />,
           text: `Waiting for ${opponent} to answer your proposal (${formatWhen(m.scheduledAt)})`,
-          href: "/matches",
+          href: `/matches/${m.id}`,
         });
       }
     }
@@ -244,6 +261,7 @@ export default function DashboardPage(): React.JSX.Element {
 
       <main style={styles.main}>
         <h1 style={styles.pageTitle}>{firstName ? `Welcome back, ${firstName}` : "Dashboard"}</h1>
+        <DivisionSwitcher uid={uid} activeDivisionId={divisionId} />
 
         {noDivision ? (
           <section style={styles.card}>
@@ -425,6 +443,34 @@ export default function DashboardPage(): React.JSX.Element {
                 onRetry={() => setStandingsReloadKey((k) => k + 1)}
               />
             </section>
+
+            {brackets.length > 0 && (
+              <section aria-labelledby="playoffs-heading" style={styles.card}>
+                <h2 id="playoffs-heading" style={styles.sectionTitle}>
+                  Playoffs
+                </h2>
+                <ul style={styles.bracketList}>
+                  {brackets.map((bracket) => (
+                    <li key={bracket.id}>
+                      <h3 style={styles.subTitle}>{bracket.name}</h3>
+                      <p style={styles.todoDetail}>
+                        {bracket.status === "completed"
+                          ? `Champion: ${bracket.playerNames[bracket.championId ?? ""] ?? "Unknown player"}`
+                          : bracket.status === "cancelled"
+                            ? "Cancelled"
+                            : "In progress"}
+                      </p>
+                      <BracketView
+                        slots={bracket.slots}
+                        totalRounds={bracket.totalRounds}
+                        names={bracket.playerNames}
+                        label={bracket.name}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
       </main>
@@ -645,6 +691,7 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: 260,
   },
   select: { ...inputStyle, fontWeight: 400 },
+  bracketList: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: space.xl },
   myStanding: {
     display: "flex",
     alignItems: "baseline",

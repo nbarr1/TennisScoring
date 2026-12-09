@@ -19,6 +19,7 @@ import {
   usePrivateUser,
   updateUserProfile,
   useDivisionOptions,
+  setActiveDivision,
   deleteAccountCallable,
   unblockUser,
   profileDoc,
@@ -331,6 +332,13 @@ export default function ProfileScreen() {
     announce("Time removed");
   }
 
+  // Any player in two or more divisions picks the active one; the setActiveDivision
+  // callable accepts only divisions whose roster holds them.
+  const switchDivision = useAsyncAction((divisionId: string) => setActiveDivision(divisionId), {
+    successMessage: "Division changed",
+    errorMessage: "Couldn't change your division. Try again.",
+  });
+
   const save = useAsyncAction(
     async (uid: string) => {
       const updates = buildUserProfileUpdates({
@@ -470,7 +478,7 @@ export default function ProfileScreen() {
         if (code === "auth/too-many-requests")
           return "Too many attempts. Wait a few minutes, then try again.";
         if (code === "functions/failed-precondition")
-          return "You lead a division. Hand leadership to another player before deleting your account.";
+          return "You lead a division. On Admin, make another player a leader, then step down, and delete your account.";
         return describeError(
           e,
           "Couldn't delete your account. Check your connection and try again.",
@@ -492,7 +500,7 @@ export default function ProfileScreen() {
     const ok = await confirmDestructive({
       title: "Delete your account?",
       message:
-        "This can't be undone. Your name becomes \"Deleted User\" on past matches and standings. Your email, phone, availability, and notifications are removed, and you leave every division and its group chats. If you lead a division, hand over leadership first.",
+        "This can't be undone. Your name becomes \"Deleted User\" on past matches and standings. Your email, phone, availability, and notifications are removed, and you leave every division and its group chats. If you lead a division, hand it over first: on Admin, make another player a leader, then step down.",
       confirmLabel: "Continue",
       cancelLabel: "Keep account",
     });
@@ -710,7 +718,26 @@ export default function ProfileScreen() {
         ) : (
           <>
             <Text style={styles.valueText}>{activeDivisionName}</Text>
-            {editing ? (
+            {divisionOptions.length > 1 ? (
+              <>
+                <Text style={styles.fieldNote}>
+                  You play in more than one division. Pick the one to show:
+                </Text>
+                <View style={styles.chipRow}>
+                  {divisionOptions.map((option) => (
+                    <Chip
+                      key={option.id}
+                      label={option.name}
+                      accessibilityLabel={`Make ${option.name} your active division`}
+                      selected={option.id === user.divisionId}
+                      onPress={() => {
+                        if (option.id !== user.divisionId) void switchDivision.run(option.id);
+                      }}
+                    />
+                  ))}
+                </View>
+              </>
+            ) : editing ? (
               <Text style={styles.fieldNote}>
                 To play in another division, join it with its invite code.
               </Text>
@@ -1178,6 +1205,7 @@ const useStyles = makeStyles((colors) =>
     actions: { gap: spacing.md, marginBottom: spacing.xl },
     accountActions: { gap: spacing.md },
     divisionList: { gap: spacing.sm },
+    chipRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.sm },
     divisionOption: {
       flexDirection: "row",
       alignItems: "center",

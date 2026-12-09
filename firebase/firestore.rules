@@ -42,13 +42,11 @@ service cloud.firestore {
       return isAuth() && getUserData().role == 'app_developer';
     }
 
+    // The caller's active division. Divisions they are rostered in but not active in
+    // are covered by isDivisionRosterMember().
     function isDivisionAffiliated(divisionId) {
-      let userData = getUserData();
-      return isAuth() && divisionId is string && divisionId.size() > 0 && (
-        userData.get('divisionId', null) == divisionId ||
-        (userData.get('divisionIds', []) is list && divisionId in userData.get('divisionIds', [])) ||
-        (userData.get('membershipDivisionIds', []) is list && divisionId in userData.get('membershipDivisionIds', []))
-      );
+      return isAuth() && divisionId is string && divisionId.size() > 0 &&
+        getUserData().get('divisionId', null) == divisionId;
     }
 
     function isUserInDivisionRoster(divisionId, userId) {
@@ -115,12 +113,26 @@ service cloud.firestore {
       // live users/{uid}.divisionId instead of this doc's own (stale) divisionId.
       // Two accounts with no division both read divisionId == null, so the
       // shared-division checks below also require the caller to have one.
+      // A server-maintained list of every division whose roster holds the account
+      // (syncProfileDivisions). Never client-writable.
+      function rosterDivisionIds(profile) {
+        return profile.get('divisionIds', []) is list ? profile.get('divisionIds', []) : [];
+      }
+
       allow get: if isAuth() && (
         isUser(userId) ||
         isAdmin() ||
         (
           getUserData().get('divisionId', null) != null &&
-          getUserDataById(userId).get('divisionId', null) == getUserData().divisionId
+          (
+            getUserDataById(userId).get('divisionId', null) == getUserData().divisionId ||
+            getUserData().divisionId in rosterDivisionIds(resource.data)
+          )
+        ) ||
+        // Players who share any division, active or not, so an opponent in a division
+        // that is not either player's active one still sees the other's profile.
+        rosterDivisionIds(resource.data).hasAny(
+          rosterDivisionIds(get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data)
         )
       );
       // List queries (e.g. division roster/opponent search) must stay resolvable from the
@@ -133,7 +145,12 @@ service cloud.firestore {
         isAdmin() ||
         (
           getUserData().get('divisionId', null) != null &&
-          resource.data.divisionId == getUserData().divisionId
+          (
+            resource.data.get('divisionId', null) == getUserData().divisionId ||
+            // `divisionIds array-contains <active division>`: everyone on the caller's
+            // active division's roster, whichever division is active for them.
+            getUserData().divisionId in resource.data.get('divisionIds', [])
+          )
         )
       );
       // Profiles are primarily managed by Cloud Functions. Admin can write profiles directly
@@ -723,8 +740,14 @@ service cloud.firestore {
           request.auth.uid in request.resource.data.participantIds &&
           request.resource.data.createdAt is number &&
           getUserData().get('divisionId', null) != null &&
-          getUserDataById(request.resource.data.participantIds[0]).get('divisionId', null) == getUserData().divisionId &&
-          getUserDataById(request.resource.data.participantIds[1]).get('divisionId', null) == getUserData().divisionId;
+          inCallersDivision(request.resource.data.participantIds[0]) &&
+          inCallersDivision(request.resource.data.participantIds[1]);
+      }
+
+      // Active in the caller's active division, or on its roster while active elsewhere.
+      function inCallersDivision(uid) {
+        return getUserDataById(uid).get('divisionId', null) == getUserData().divisionId ||
+          isUserInDivisionRoster(getUserData().divisionId, uid);
       }
 
       allow read: if isChannelParticipant(resource.data);
@@ -816,8 +839,11 @@ service cloud.firestore {
       function validReportedMessage() {
         let channel = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)).data;
         let message = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)/messages/$(request.resource.data.messageId)).data;
+        // The report's division is the chat's own; a direct conversation has none, so it
+        // is the reporter's. Either way the reporter belongs to it, active there or not.
         return isChannelParticipant(channel) &&
-          isDivisionAffiliated(request.resource.data.divisionId) &&
+          (isDivisionAffiliated(request.resource.data.divisionId) ||
+            isDivisionRosterMember(request.resource.data.divisionId)) &&
           (channel.get('divisionId', request.resource.data.divisionId) == request.resource.data.divisionId) &&
           request.resource.data.messageContent == message.content &&
           request.resource.data.messageSenderId == message.senderId &&

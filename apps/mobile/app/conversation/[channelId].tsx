@@ -55,7 +55,11 @@ export default function ConversationScreen() {
   return (
     <>
       <Stack.Screen options={{ title }} />
-      <ChannelView channelId={channelId} channelType={channel?.type} />
+      <ChannelView
+        channelId={channelId}
+        channelType={channel?.type}
+        channelDivisionId={channel?.divisionId}
+      />
     </>
   );
 }

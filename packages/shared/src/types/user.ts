@@ -106,6 +106,13 @@ export interface PublicProfile {
    */
   contactEmail?: string;
   contactPhone?: string;
+  /**
+   * Every division whose roster (`playerIds` or `leaderIds`) holds this account, kept
+   * by the `syncProfileDivisions` trigger. The rules let players who share any of these
+   * divisions read the profile, so a player whose active division is another one still
+   * shows up for opponents and in direct-message search. Never written by clients.
+   */
+  divisionIds?: string[];
   updatedAt: number;
 }
 
@@ -118,4 +125,17 @@ export interface UserProfile {
   avatarUrl?: string;
   contactPreferences: ContactPreferences;
   availability?: Availability;
+}
+
+/**
+ * The uid prefix of the demo league's accounts (`pnpm demo:seed`). Firebase Auth never
+ * generates a uid with a hyphen, so only an account created with a chosen uid carries it.
+ * The functions also honor a `demo: true` token claim; screens use the uid, which they
+ * have without reading the token.
+ */
+export const DEMO_ACCOUNT_UID_PREFIX = 'demo-';
+
+/** True for a demo league account, which can't create divisions or join real ones. */
+export function isDemoAccountId(uid: string | null | undefined): boolean {
+  return typeof uid === 'string' && uid.startsWith(DEMO_ACCOUNT_UID_PREFIX);
 }

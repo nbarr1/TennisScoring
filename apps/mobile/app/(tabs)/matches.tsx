@@ -27,13 +27,15 @@ import {
   proposeDoublesMatch,
   acceptMatchProposal,
   declineMatchProposal,
+  useDivision,
   useDivisionLevels,
   useDivisionMemberships,
 } from "@tennis/firebase-client";
 import {
+  canManageDivision,
   canRespondToReport,
-  currentSeasonForDate,
-  defaultSeasonOptions,
+  divisionCurrentSeason,
+  seasonOptionsWithData,
   formatGameScore,
   formatScoreDisplay,
   getMatchStatusMetadata,
@@ -253,10 +255,11 @@ function useCompetitionChoice(
   divisionId: string,
   anchorPlayerId: string | undefined,
 ) {
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
-  const [seasonId, setSeasonIdState] = useState(
-    () => currentSeasonForDate().id,
-  );
+  // The division's current season, which its leaders can hold past the
+  // calendar's June 30 and December 31 boundaries.
+  const { division } = useDivision(divisionId);
+  const [chosenSeasonId, setSeasonIdState] = useState<string | null>(null);
+  const seasonId = chosenSeasonId ?? divisionCurrentSeason(division).id;
   // undefined: follow the default. null: explicitly no level.
   const [chosenLevelId, setChosenLevelId] = useState<string | null | undefined>(
     undefined,
@@ -266,6 +269,10 @@ function useCompetitionChoice(
     loading: levelsLoading,
     error: levelsError,
   } = useDivisionLevels(divisionId);
+  const seasonOptions = useMemo(
+    () => seasonOptionsWithData([...levels.map((level) => level.seasonId), division?.activeSeasonId]),
+    [levels, division?.activeSeasonId],
+  );
   const { memberships, loading: membershipsLoading } = useDivisionMemberships(
     divisionId,
     seasonId,
@@ -702,9 +709,23 @@ export default function MatchesScreen() {
   const user = useAppStore((state) => state.user);
   const divisionId = useAppStore((state) => state.divisionId);
   const router = useRouter();
-  const currentSeasonId = useMemo(() => currentSeasonForDate().id, []);
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
-  const [selectedSeasonId, setSelectedSeasonId] = useState(currentSeasonId);
+  const { division } = useDivision(divisionId);
+  const { levels: divisionLevels } = useDivisionLevels(divisionId);
+  const currentSeasonId = divisionCurrentSeason(division).id;
+  const seasonOptions = useMemo(
+    () =>
+      seasonOptionsWithData([
+        ...divisionLevels.map((level) => level.seasonId),
+        division?.activeSeasonId,
+      ]),
+    [divisionLevels, division?.activeSeasonId],
+  );
+  const [chosenSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const selectedSeasonId = chosenSeasonId ?? currentSeasonId;
+  // A switch of division starts over on that division's current season.
+  useEffect(() => {
+    setSelectedSeasonId(null);
+  }, [divisionId]);
   const [activeFilter, setActiveFilter] = useState<MatchFilter>("all");
   const [playerSearch, setPlayerSearch] = useState("");
   // null: the filter's default (open on History, closed on All).
@@ -849,10 +870,9 @@ export default function MatchesScreen() {
       </View>
     );
 
-  const canRecordOnBehalf =
-    user.role === "admin" ||
-    user.role === "division_leader" ||
-    user.role === "app_developer";
+  // Leads this division (or is an admin), which recordMatchOnBehalf checks. The
+  // role alone also matches a leader of another division who plays here.
+  const canRecordOnBehalf = canManageDivision(division, user.id, user.role);
   const needsYouCount = buckets.needsYou.length;
 
   const seasonName =

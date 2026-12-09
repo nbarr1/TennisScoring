@@ -65,6 +65,7 @@ import {
   requestMatchAppeal,
   decideMatchAppeal,
   usePlayerContacts,
+  useDivision,
   type PointAttribution,
 } from "@tennis/firebase-client";
 import {
@@ -76,6 +77,7 @@ import {
   isMatchParticipant,
   canRespondToReport,
   canDecideMatchAppeal,
+  canManageDivision,
   canRequestMatchAppeal,
   formatRecordedScoreLine,
   getMatchStatusMetadata,
@@ -1034,13 +1036,16 @@ export default function MatchScreen() {
       ? (match.playerIds ?? []).filter((playerId) => playerId !== user?.id)
       : [],
   );
-  const isAdminOrLeader =
-    user?.role === "division_leader" || user?.role === "admin";
+  // Leadership is per division: lead one division and these controls show on
+  // that division's matches only, the way the rules and callables decide it.
+  const { division: matchDivision } = useDivision(storedMatch?.divisionId);
+  const isAdminOrLeader = canManageDivision(matchDivision, user?.id, user?.role);
+  const isLeaderOfMatchDivision = canManageDivision(matchDivision, user?.id, null);
   const canManage = isParticipant || isAdminOrLeader;
   // resolveDisputedReport decides for real (leader of this division, or
   // admin); this only decides whether to offer the controls.
   const canResolveReport =
-    (user?.role === "division_leader" || isAdminRole(user?.role)) &&
+    isAdminOrLeader &&
     !!match &&
     (match.status === "disputed" ||
       (match.status === "pending_report" && !!match.reportSubmission));
@@ -1934,7 +1939,7 @@ export default function MatchScreen() {
   const canEditScore =
     (match.status === "pending_report" &&
       (isAdminOrLeader || (isParticipant && !windowClosed))) ||
-    ((isAdminOrLeader || isAdminRole(user?.role)) &&
+    (isAdminOrLeader &&
       match.status === "completed");
   // The clocks tick inside ElapsedText; the screen itself never re-renders
   // for them. `matchSince` is set only while the match clock is running.
@@ -2485,7 +2490,7 @@ export default function MatchScreen() {
                   matchId={id}
                   userId={user.id}
                   isAdmin={isAdminRole(user.role)}
-                  isDivisionLeader={user.role === "division_leader"}
+                  isDivisionLeader={isLeaderOfMatchDivision}
                   fontsLoaded={fontsLoaded}
                 />
               )}

@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { signOutReleasingPushToken, useAuthUser, usePrivateUser } from '@tennis/firebase-client';
 import { useRouter, useSegments } from 'expo-router';
+import { isAdminRole } from '@tennis/shared';
 import { useAppStore } from '../store/appStore';
 import { useNotifications } from '../hooks/useNotifications';
 import {
@@ -160,6 +161,10 @@ function AuthGate() {
   // users document, so it stays on the verify-email screen until it verifies.
   const needsVerification = !!firebaseUser && !emailVerified;
   const hasDivision = !!profile?.divisionId;
+  // App admins run the whole league from the Admin tab and need no division of their
+  // own; sending them to "Join a division" left an admin who doesn't play with no way
+  // in. They can still open onboarding to join one.
+  const needsDivision = !hasDivision && !isAdminRole(profile?.role);
 
   // True while the current route is not where the redirect effect wants it.
   // Mirrors that effect's branches exactly, so the overlay is up for precisely
@@ -169,7 +174,7 @@ function AuthGate() {
       ? !inAuth && !inPrivacyPolicy
       : needsVerification
         ? !inVerifyEmail && !inPrivacyPolicy
-        : inAuth || (!hasDivision && !inOnboarding) || (hasDivision && inOnboarding && !inTutorial)
+        : inAuth || (needsDivision && !inOnboarding) || (hasDivision && inOnboarding && !inTutorial)
   );
   const gating = dataLoading || routeMismatch;
 
@@ -216,8 +221,8 @@ function AuthGate() {
     const tabsDest = tutorialDone ? '/(tabs)' : '/(onboarding)/tutorial';
 
     if (inAuth) {
-      router.replace(hasDivision ? tabsDest : '/(onboarding)/division');
-    } else if (!hasDivision && !inOnboarding) {
+      router.replace(needsDivision ? '/(onboarding)/division' : tabsDest);
+    } else if (needsDivision && !inOnboarding) {
       router.replace('/(onboarding)/division');
     } else if (hasDivision && inOnboarding && !inTutorial) {
       router.replace(tabsDest);
@@ -227,6 +232,7 @@ function AuthGate() {
     dataLoading,
     profile,
     hasDivision,
+    needsDivision,
     router,
     setUser,
     retryKey,

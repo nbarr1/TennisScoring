@@ -3,6 +3,7 @@
 export const dynamic = "force-dynamic";
 
 import { AppNav, appNavStyles } from "../shared/AppNav";
+import { DivisionSwitcher } from "../shared/DivisionSwitcher";
 import { useViewMode } from "../shared/viewMode";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -26,19 +27,20 @@ import {
   useDivisionLevels,
   useDivisionMemberships,
   usePlayerMatches,
+  useDivision,
 } from "@tennis/firebase-client";
 import {
   formatScoreDisplay,
   formatGameScore,
-  currentSeasonForDate,
-  defaultSeasonOptions,
+  canManageDivision,
+  divisionCurrentSeason,
+  seasonOptionsWithData,
   sideOfPlayer,
   sideDisplayName,
   isMatchParticipant,
   isDoublesMatch,
   canRespondToReport,
   canBeMatchTiebreak,
-  isAdminRole,
   parseRecordedSetToken,
   twoPlayerMatchType,
   validateRecordedSets,
@@ -450,11 +452,20 @@ export default function MatchesPage(): React.JSX.Element {
   const [showRecord, setShowRecord] = useState(false);
   const [showPropose, setShowPropose] = useState(false);
   const [showLive, setShowLive] = useState(false);
-  const currentSeason = useMemo(() => currentSeasonForDate(), []);
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
-  const [selectedSeasonId, setSelectedSeasonId] = useState(currentSeason.id);
+  const { division } = useDivision(divisionId);
+  const currentSeason = divisionCurrentSeason(division);
+  const [chosenSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const selectedSeasonId = chosenSeasonId ?? currentSeason.id;
   const [selectedLevelId, setSelectedLevelId] = useState("all");
   const { levels: divisionLevels } = useDivisionLevels(divisionId);
+  const seasonOptions = useMemo(
+    () => seasonOptionsWithData([...divisionLevels.map((level) => level.seasonId), division?.activeSeasonId]),
+    [divisionLevels, division?.activeSeasonId],
+  );
+  useEffect(() => {
+    setSelectedSeasonId(null);
+    setSelectedLevelId("all");
+  }, [divisionId]);
   const seasonLevels = divisionLevels.filter(
     (level) => level.seasonId === selectedSeasonId,
   );
@@ -527,11 +538,10 @@ export default function MatchesPage(): React.JSX.Element {
 
   const uid = firebaseUser?.uid;
   const myName = profile?.displayName;
-  const isLeader = profile?.role === "division_leader" || isAdminRole(profile?.role);
-  const canRecordOnBehalf =
-    profile?.role === "admin" ||
-    profile?.role === "division_leader" ||
-    profile?.role === "app_developer";
+  // Leads *this* division (or is an admin): what recordMatchOnBehalf checks. The role
+  // alone also matches a leader of another division who plays here.
+  const isLeader = canManageDivision(division, uid, profile?.role);
+  const canRecordOnBehalf = isLeader;
 
   const groups = useMemo(() => {
     const mine = (m: Match) => !!uid && isMatchParticipant(m, uid);
@@ -642,6 +652,8 @@ export default function MatchesPage(): React.JSX.Element {
             </div>
           )}
         </div>
+
+        <DivisionSwitcher uid={uid} activeDivisionId={divisionId} />
 
         <p style={styles.guideLine}>
           <Link href="/matches/live-scoring" className="tl-link" style={styles.guideLink}>
@@ -954,6 +966,8 @@ type Competition = {
   setLevelId: (id: string) => void;
   level: DivisionLevel | undefined;
   seasonLevels: DivisionLevel[];
+  /** Seasons offered: the default window plus every season with levels. */
+  seasonOptions: Array<{ id: string; name: string }>;
   seasonName: string;
   /** True while the level is the subject's own level, not a manual choice. */
   isOwnLevel: boolean;
@@ -972,9 +986,16 @@ type Competition = {
  * player's own division level, never to whatever the list happens to show.
  */
 function useCompetition(divisionId: string, levels: DivisionLevel[], subjectId: string | null): Competition {
-  const current = useMemo(() => currentSeasonForDate(), []);
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
-  const [seasonId, setSeasonIdState] = useState(current.id);
+  const { division } = useDivision(divisionId);
+  // The division's current season, which its leaders can hold past the calendar's
+  // June 30 and December 31 boundaries.
+  const current = divisionCurrentSeason(division);
+  const seasonOptions = useMemo(
+    () => seasonOptionsWithData([...levels.map((level) => level.seasonId), division?.activeSeasonId]),
+    [levels, division?.activeSeasonId],
+  );
+  const [chosenSeasonId, setSeasonIdState] = useState<string | null>(null);
+  const seasonId = chosenSeasonId ?? current.id;
   const [levelChoice, setLevelChoice] = useState<string | null>(null);
   const { memberships } = useDivisionMemberships(divisionId, seasonId, undefined, ROSTERED);
   const seasonLevels = levels
@@ -1001,6 +1022,7 @@ function useCompetition(divisionId: string, levels: DivisionLevel[], subjectId: 
     setLevelId: (id) => setLevelChoice(id),
     level,
     seasonLevels,
+    seasonOptions,
     seasonName: seasonOptions.find((s) => s.id === seasonId)?.name ?? seasonId,
     isOwnLevel: levelChoice === null && !!ownLevelId,
     touched: seasonId !== current.id || levelChoice !== null,
@@ -1056,7 +1078,7 @@ function CompetitionFields({
             value={comp.seasonId}
             onChange={(e) => comp.setSeasonId(e.target.value)}
           >
-            {defaultSeasonOptions().map((season) => (
+            {comp.seasonOptions.map((season) => (
               <option key={season.id} value={season.id}>
                 {season.name}
               </option>

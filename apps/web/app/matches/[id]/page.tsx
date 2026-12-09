@@ -44,10 +44,11 @@ import {
   useMatch, useAuthUser, submitMatchReport, confirmMatchReport, disputeMatchReport,
   cancelMatch, postponeMatch, deleteMatch, startMatch, scorePoint, undoLastPoint,
   resolveDisputedReport, useUserProfile, acceptMatchProposal, declineMatchProposal,
-  editMatchScore, linkGuestOpponent, requestMatchAppeal, decideMatchAppeal, usePlayerContacts,
+  editMatchScore, linkGuestOpponent, requestMatchAppeal, decideMatchAppeal, usePlayerContacts, useDivision,
 } from '@tennis/firebase-client';
 import {
   EMPTY_STATS,
+  canManageDivision,
   getMatchMoment,
   formatScoreDisplay,
   formatGameScore,
@@ -189,6 +190,8 @@ export default function MatchPage(): React.JSX.Element {
   const { match, loading, error: loadError } = useMatch(id ?? null);
   const { firebaseUser } = useAuthUser();
   const { profile } = useUserProfile(firebaseUser?.uid ?? null);
+  // The match's own division, whose leaders (and admins) may settle it.
+  const { division: matchDivision } = useDivision(match?.divisionId);
   const [correctedScore, setCorrectedScore] = useState('');
   const [resolveError, setResolveError] = useState<string | null>(null);
   const [resolveSets, setResolveSets] = useState<RecordedSetInput[] | null | undefined>(undefined);
@@ -301,7 +304,9 @@ export default function MatchPage(): React.JSX.Element {
   const p1Name = sideDisplayName(match, 'player1');
   const p2Name = sideDisplayName(match, 'player2');
   const isHistoric = match.source === 'manual';
-  const isLeaderOrAdmin = profile?.role === 'division_leader' || isAdminRole(profile?.role);
+  // Leads this match's division, or is an admin: what the callables and rules check. A
+  // division_leader role alone also matches a leader of some other division.
+  const isLeaderOrAdmin = canManageDivision(matchDivision, uid, profile?.role);
   // The opposing side has 48 hours to answer a report. After that nobody but a
   // leader or admin can change it; the rules enforce the same cutoff.
   const confirmationDeadline = reportConfirmationDeadline(submission);
@@ -312,7 +317,7 @@ export default function MatchPage(): React.JSX.Element {
     !!uid &&
     canDecideMatchAppeal(match, uid, {
       isAdmin: isAdminRole(profile?.role),
-      isDivisionLeader: profile?.role === 'division_leader',
+      isDivisionLeader: canManageDivision(matchDivision, uid, null),
     });
   // The resolveDisputedReport callable decides for real (leader of this
   // division, or admin); this only decides whether to offer the panel.

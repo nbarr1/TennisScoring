@@ -80,8 +80,9 @@ export default function DeleteAccountPage(): React.JSX.Element {
           <section aria-labelledby="delete-help" style={styles.section}>
             <h2 id="delete-help" style={styles.sectionTitle}>If you can&apos;t delete it yourself</h2>
             <p style={styles.paragraph}>
-              <strong style={styles.term}>You lead a division:</strong> transfer leadership to another player first.
-              A division leader&apos;s account can&apos;t be deleted until then.
+              <strong style={styles.term}>You lead a division:</strong> hand it over first. On the Admin page, open
+              another player, make them a leader, then step down. A division leader&apos;s account can&apos;t be deleted
+              until then.
             </p>
             <p style={styles.paragraph}>
               <strong style={styles.term}>You forgot your password:</strong> select <strong>Forgot password?</strong>{" "}

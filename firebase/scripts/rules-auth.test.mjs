@@ -977,3 +977,104 @@ describe('division visibility by role', () => {
     await assertFails(getDocs(collection(p1, 'divisions', 'divD', 'memberships')));
   });
 });
+
+describe('profiles of players active in another division', () => {
+  beforeEach(async () => {
+    await seed(async (db) => {
+      // `roamer` plays in divA but is active in divE. The syncProfileDivisions trigger
+      // keeps every profile's divisionIds equal to the divisions whose roster holds it.
+      await setDoc(doc(db, 'users', 'roamer'), { id: 'roamer', displayName: 'roamer', role: 'player', divisionId: 'divE' });
+      await setDoc(doc(db, 'profiles', 'roamer'), {
+        id: 'roamer',
+        displayName: 'roamer',
+        role: 'player',
+        divisionId: 'divE',
+        divisionIds: [DIVISION, 'divE'],
+      });
+      await setDoc(doc(db, 'profiles', 'p1'), {
+        id: 'p1',
+        displayName: 'p1',
+        role: 'player',
+        divisionId: DIVISION,
+        divisionIds: [DIVISION],
+      });
+      await setDoc(doc(db, 'profiles', 'outsider'), {
+        id: 'outsider',
+        displayName: 'outsider',
+        role: 'player',
+        divisionId: 'divB',
+        divisionIds: ['divB'],
+      });
+    });
+  });
+
+  it('lets players who share any division read each other, whichever is active', async () => {
+    await assertSucceeds(getDoc(doc(as('p1'), 'profiles', 'roamer')));
+    await assertSucceeds(getDoc(doc(as('roamer'), 'profiles', 'p1')));
+    await assertFails(getDoc(doc(as('outsider'), 'profiles', 'roamer')));
+    await assertFails(getDoc(doc(as('roamer'), 'profiles', 'outsider')));
+  });
+
+  it("lists everyone on the caller's active division's roster", async () => {
+    const found = await assertSucceeds(
+      getDocs(query(collection(as('p1'), 'profiles'), where('divisionIds', 'array-contains', DIVISION))),
+    );
+    assert.deepEqual(found.docs.map((d) => d.id).sort(), ['p1', 'roamer']);
+    await assertFails(
+      getDocs(query(collection(as('p1'), 'profiles'), where('divisionIds', 'array-contains', 'divB'))),
+    );
+  });
+
+  it('lets a player message someone on their active division\'s roster who is active elsewhere', async () => {
+    // roamer is on divA's roster (seed it, as the division doc in beforeEach does not list them).
+    await seed(async (db) => {
+      await updateDoc(doc(db, 'divisions', DIVISION), { playerIds: ['p1', 'p2', 'leader', 'roamer'] });
+    });
+    const dm = (a, b) => ({ type: 'direct', participantIds: [a, b], createdAt: 1 });
+    await assertSucceeds(setDoc(doc(as('p1'), 'channels', 'dm1'), dm('p1', 'roamer')));
+    await assertFails(setDoc(doc(as('p1'), 'channels', 'dm2'), dm('p1', 'outsider')));
+  });
+
+  it('keeps divisionIds out of what a player can write', async () => {
+    await assertFails(updateDoc(doc(as('outsider'), 'profiles', 'outsider'), { divisionIds: ['divB', DIVISION] }));
+  });
+});
+
+describe('reporting a message in a division chat', () => {
+  beforeEach(async () => {
+    await seed(async (db) => {
+      // `leader` plays in divC without it being their active division.
+      await setDoc(doc(db, 'divisions', 'divC'), {
+        name: 'C',
+        inviteCode: 'CDEFGHJK',
+        leaderIds: ['cLeader'],
+        playerIds: ['cLeader', 'leader'],
+      });
+      await setDoc(doc(db, 'channels', 'chatC'), { type: 'division', divisionId: 'divC', participantIds: ['cLeader', 'leader'] });
+      await setDoc(doc(db, 'channels', 'chatC', 'messages', 'm1'), {
+        content: 'rude',
+        senderId: 'cLeader',
+        senderName: 'cLeader',
+        timestamp: 1,
+      });
+    });
+  });
+
+  const report = (divisionId) => ({
+    channelId: 'chatC',
+    messageId: 'm1',
+    messageContent: 'rude',
+    messageSenderId: 'cLeader',
+    messageSenderName: 'cLeader',
+    reportedBy: 'leader',
+    reason: 'harassment',
+    status: 'pending',
+    divisionId,
+    createdAt: 1,
+  });
+
+  it("files the report under the chat's division, even when it is not the reporter's active one", async () => {
+    await assertSucceeds(setDoc(doc(as('leader'), 'messageReports', 'r1'), report('divC')));
+    await assertFails(setDoc(doc(as('leader'), 'messageReports', 'r2'), report(DIVISION)));
+  });
+});

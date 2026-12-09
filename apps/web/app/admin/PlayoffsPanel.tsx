@@ -112,7 +112,7 @@ function SlotCard({
   );
 }
 
-function BracketView({
+export function BracketView({
   slots,
   totalRounds,
   names,

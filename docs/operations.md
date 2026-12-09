@@ -107,6 +107,12 @@ Some releases repair stored data the first time rankings are rebuilt. For exampl
 3. Wait for the success message, which reports how many matches it counted and repaired.
 4. Repeat for each division. The button rebuilds only the selected division.
 
+## Granting the admin role
+
+Neither app grants or removes the `admin` or `app_developer` role, by design: the role reads every division, roster, and contact record. To grant it, open the account's `users/{uid}` document in the Firebase console and set `role` to `admin`, then set the same value on `profiles/{uid}`. To remove it, set both back to `player` (or `division_leader` if the account still leads a division). The account picks up the change on its next read; no sign-out is needed, because the rules read the role from Firestore rather than from the token.
+
+Division leadership is not granted here. Leaders and admins add and remove leaders from the player detail dialog on the web Admin roster or from the mobile Admin tab, through the `setDivisionLeader` callable.
+
 ## Rollback
 
 - **Firestore and Storage rules:** dispatch **Deploy Firebase rules** in `deploy` mode with `ref` set to the last commit whose rules worked. The summary of each earlier deploy run names the commit it shipped.

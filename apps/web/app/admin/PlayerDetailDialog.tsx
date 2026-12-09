@@ -40,8 +40,15 @@ export type PlayerDetailDialogProps = {
   setEditName: (value: string) => void;
   editLevelIds: Partial<Record<DivisionMatchType, string>>;
   setEditLevelIds: Dispatch<SetStateAction<Partial<Record<DivisionMatchType, string>>>>;
-  editRole: "player" | "division_leader";
-  setEditRole: (value: "player" | "division_leader") => void;
+  /** Whether this player leads the division, and the controls to change it. */
+  leadership: {
+    isLeader: boolean;
+    isSelf: boolean;
+    canRemove: boolean;
+    registered: boolean;
+    action: AsyncAction<[string, boolean], unknown>;
+    onChange: (leader: boolean) => void;
+  } | null;
   editStatus: "active" | "waitlisted";
   setEditStatus: (value: "active" | "waitlisted") => void;
   editEmail: string;
@@ -82,8 +89,7 @@ export function PlayerDetailDialog({
   setEditName,
   editLevelIds,
   setEditLevelIds,
-  editRole,
-  setEditRole,
+  leadership,
   editStatus,
   setEditStatus,
   editEmail,
@@ -185,24 +191,7 @@ export function PlayerDetailDialog({
                   </Field>
                 );
               })}
-              <Field
-                id="detail-role"
-                label="Role"
-                hint="A division leader manages this roster and can see every player's contact details."
-              >
-                <select
-                  id="detail-role"
-                  aria-describedby="detail-role-hint"
-                  style={styles.input}
-                  value={editRole}
-                  onChange={(e) =>
-                    setEditRole(e.target.value as "player" | "division_leader")
-                  }
-                >
-                  <option value="player">Player</option>
-                  <option value="division_leader">Division leader</option>
-                </select>
-              </Field>
+              {leadership ? <LeadershipField leadership={leadership} /> : null}
               <Field id="detail-status" label="Status">
                 <select
                   id="detail-status"
@@ -422,5 +411,64 @@ export function PlayerDetailDialog({
         </div>
       ) : null}
     </Dialog>
+  );
+}
+
+/**
+ * Who leads the division. Unlike the rest of the form this applies at once, through the
+ * setDivisionLeader callable, since it changes who can manage the division rather than
+ * this season's roster.
+ */
+function LeadershipField({
+  leadership,
+}: {
+  leadership: NonNullable<PlayerDetailDialogProps["leadership"]>;
+}): React.JSX.Element {
+  const { isLeader, isSelf, canRemove, registered, action, onChange } = leadership;
+  let hint: string;
+  if (isLeader) {
+    hint = canRemove
+      ? isSelf
+        ? "You lead this division. Step down when another leader can take over."
+        : "Leads this division: manages the roster, settles results, and sees contact details."
+      : isSelf
+        ? "You're this division's only leader. Make another player a leader before you step down."
+        : "Leads this division. Only an app administrator can remove another leader.";
+  } else {
+    hint = registered
+      ? "A leader manages this roster, settles disputed results, and sees every player's contact details."
+      : "Only a player with their own account can lead. Invite them first.";
+  }
+  return (
+    <Field id="detail-leadership" label="Leadership" hint={hint}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {isLeader ? (
+          <Button
+            id="detail-leadership"
+            aria-describedby="detail-leadership-hint"
+            variant="secondary"
+            size="sm"
+            pending={action.pending}
+            disabled={!canRemove}
+            onClick={() => onChange(false)}
+          >
+            {isSelf ? "Step down as leader" : "Remove as leader"}
+          </Button>
+        ) : (
+          <Button
+            id="detail-leadership"
+            aria-describedby="detail-leadership-hint"
+            variant="secondary"
+            size="sm"
+            pending={action.pending}
+            disabled={!registered}
+            onClick={() => onChange(true)}
+          >
+            Make a leader
+          </Button>
+        )}
+        {action.error ? <InlineAlert tone="error">{action.error}</InlineAlert> : null}
+      </div>
+    </Field>
   );
 }

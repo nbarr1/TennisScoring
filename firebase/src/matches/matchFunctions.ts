@@ -454,6 +454,15 @@ async function notifyOpponentOfSubmission(
   });
 }
 
+/** App administrators and developers, leaving out anyone in `exclude`. */
+export async function leagueAdminIds(
+  db: ReturnType<typeof getFirestore>,
+  exclude: ReadonlySet<string> = new Set(),
+): Promise<string[]> {
+  const snap = await db.collection('users').where('role', 'in', ['admin', 'app_developer']).get();
+  return snap.docs.map((doc) => doc.id).filter((id) => !exclude.has(id));
+}
+
 async function notifyLeaderOfDispute(
   db: ReturnType<typeof getFirestore>,
   match: Match,
@@ -470,9 +479,16 @@ async function notifyLeaderOfDispute(
       ...(division?.leaderId ? [division.leaderId as string] : []),
     ]),
   ];
-  if (!leaderIds.length) return;
+  // A leader who played in the match shouldn't settle it. When every leader did (or the
+  // division has none), the league's admins are the only ones left, and nothing else
+  // tells them, so they get the push too.
+  const players = new Set(match.playerIds ?? [match.player1Id, match.player2Id]);
+  const impartialLeaders = leaderIds.filter((id) => !players.has(id));
+  const adminIds = impartialLeaders.length ? [] : await leagueAdminIds(db, players);
+  const recipients = [...new Set([...leaderIds, ...adminIds])];
+  if (!recipients.length) return;
 
-  await sendPushToUsers(db, leaderIds, {
+  await sendPushToUsers(db, recipients, {
     notification: {
       title: 'Match Report Disputed',
       body: 'A player has disputed a match report. Your resolution is needed.',

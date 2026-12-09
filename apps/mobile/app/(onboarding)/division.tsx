@@ -18,6 +18,7 @@ import {
   getDivision,
   signOutReleasingPushToken,
 } from "@tennis/firebase-client";
+import { isDemoAccountId } from "@tennis/shared";
 import { useAppStore } from "../../store/appStore";
 import { FormErrorSummary, FormField } from "../../components/FormField";
 import { AppIcon, ICON_SIZE } from "../../components/AppIcon";
@@ -48,6 +49,9 @@ export default function DivisionOnboardingScreen() {
   const inviteCodeRef = useRef<TextInput>(null);
   const router = useRouter();
   const { firebaseUser } = useAuthUser();
+  // Demo accounts stay inside the demo league, and createDivision refuses
+  // them, so they are not offered a division of their own.
+  const isDemo = isDemoAccountId(firebaseUser?.uid);
   const setUser = useAppStore((s) => s.setUser);
   const setDivisionId = useAppStore((s) => s.setDivisionId);
   const tutorialDone = useAppStore((s) => !!s.user?.tutorialDone);
@@ -208,25 +212,27 @@ export default function DivisionOnboardingScreen() {
               Join the division your leader set up. Most players start here.
             </Text>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Start a new division"
-            accessibilityHint="Create a division and become its leader"
-            android_ripple={{ color: colors.ripple, foreground: true }}
-            style={cardStyle}
-            onPress={() => choose("create")}
-          >
-            <AppIcon
-              name="trophy.fill"
-              size={ICON_SIZE.feature}
-              color={colors.primary}
-            />
-            <Text style={styles.choiceTitle}>Start a new division</Text>
-            <Text style={styles.choiceBody}>
-              For leaders setting up a league. You&apos;ll get a code to invite
-              players.
-            </Text>
-          </Pressable>
+          {isDemo ? null : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Start a new division"
+              accessibilityHint="Create a division and become its leader"
+              android_ripple={{ color: colors.ripple, foreground: true }}
+              style={cardStyle}
+              onPress={() => choose("create")}
+            >
+              <AppIcon
+                name="trophy.fill"
+                size={ICON_SIZE.feature}
+                color={colors.primary}
+              />
+              <Text style={styles.choiceTitle}>Start a new division</Text>
+              <Text style={styles.choiceBody}>
+                For leaders setting up a league. You&apos;ll get a code to
+                invite players.
+              </Text>
+            </Pressable>
+          )}
         </View>
       )}
 
@@ -315,6 +321,10 @@ export default function DivisionOnboardingScreen() {
             returnKeyType="go"
             onSubmitEditing={handleJoin}
           />
+          <Text style={styles.choiceBody}>
+            Joining makes this division your active one. You can switch back to
+            another of your divisions on Profile.
+          </Text>
           <FormErrorSummary errors={Object.values(errors).filter(Boolean)} />
           {join.error && (
             <InlineAlert
@@ -375,7 +385,11 @@ const useStyles = makeStyles((colors) =>
       maxWidth: 520,
       alignSelf: "center",
     },
-    header: { alignItems: "center", marginBottom: spacing.xxl, gap: spacing.sm },
+    header: {
+      alignItems: "center",
+      marginBottom: spacing.xxl,
+      gap: spacing.sm,
+    },
     title: {
       ...typography.title,
       color: colors.primary,

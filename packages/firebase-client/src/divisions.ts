@@ -472,16 +472,21 @@ export async function getDivision(
  * writes accept any roster member (`divisions.playerIds`), so those players are valid
  * opponents.
  *
- * Pass `profilesOnly` where the result feeds a write that requires a shared *active*
- * division, such as starting a direct conversation.
+ * Pass `profilesOnly` for a search that must return only players with a readable profile,
+ * such as starting a direct conversation: the profile query also finds players rostered
+ * here whose active division is another one (`profiles.divisionIds`).
  */
 export async function searchDivisionPlayers(
   divisionId: string,
   searchText: string,
   options: { profilesOnly?: boolean } = {},
 ): Promise<PublicProfile[]> {
-  const [profilesResult, membershipsResult] = await Promise.allSettled([
+  const [profilesResult, rosteredProfilesResult, membershipsResult] = await Promise.allSettled([
     getDocs(query(profilesCol(), where('divisionId', '==', divisionId))),
+    // Everyone on this division's roster, whichever division is active for them. The
+    // rules allow it only for the caller's active division; elsewhere it fails and the
+    // memberships below fill in.
+    getDocs(query(profilesCol(), where('divisionIds', 'array-contains', divisionId))),
     options.profilesOnly
       ? Promise.resolve(null)
       : getDocs(
@@ -498,8 +503,9 @@ export async function searchDivisionPlayers(
   }
 
   const byId = new Map<string, PublicProfile>();
-  if (profilesResult.status === 'fulfilled') {
-    for (const d of profilesResult.value.docs) {
+  for (const result of [profilesResult, rosteredProfilesResult]) {
+    if (result.status !== 'fulfilled') continue;
+    for (const d of result.value.docs) {
       byId.set(d.id, { ...d.data(), id: d.id });
     }
   }

@@ -10,6 +10,7 @@ import { onSnapshot, getDoc, getDocs } from "firebase/firestore";
 import {
   divisionsCol,
   userDoc,
+  profileDoc,
   divisionDoc,
   matchesCol,
   rankingsCol,
@@ -26,6 +27,7 @@ import {
   useDivisionMemberships,
   useDivisionRosteredSeasons,
   upsertDivisionMembership,
+  setDivisionLeader,
   removeDivisionMembership,
   useRankings,
   previewRoundRobinSchedule,
@@ -39,6 +41,7 @@ import {
 import {
   DIVISION_MATCH_TYPES,
   currentSeasonForDate,
+  divisionCurrentSeason,
   divisionLevelMatchType,
   formatDivisionLevelName,
   levelIdsByMatchType,
@@ -94,6 +97,7 @@ import {
 } from "./adminModel";
 import { DivisionsPanel, LevelFormDialog } from "./DivisionsPanel";
 import { PlayerDetailDialog } from "./PlayerDetailDialog";
+import { CurrentSeasonControl, LeagueAttention } from "./LeagueParts";
 import { AddPlayerDialog, ImportRosterDialog } from "./RosterDialogs";
 import { RosterPanel } from "./RosterPanel";
 import { ToolsPanel } from "./ToolsPanel";
@@ -132,13 +136,14 @@ function writeStoredAdminDivision(uid: string, divisionId: string) {
  * division leader is offered the divisions they lead. An app developer (or admin) is offered
  * every division, active or not, whatever they lead or play in.
  */
-type AdminDivisionRelation = "leader" | "player" | "other";
+type AdminDivisionRelation = "leader" | "player" | "other" | "demo";
 type AdminDivisionOption = { id: string; name: string; relation: AdminDivisionRelation };
 
 const DIVISION_GROUP_LABELS: Record<AdminDivisionRelation, string> = {
   leader: "Divisions you lead",
   player: "Divisions you play in",
   other: "Other divisions",
+  demo: "Demo league (sandbox)",
 };
 
 /** The signed-in account's role and active division, read once by the access gate. */
@@ -158,7 +163,8 @@ export default function AdminRoute(): React.JSX.Element {
   const [selection, setSelection] = useState<{ uid: string | null; divisionId: string | null } | undefined>(
     undefined,
   );
-  const [seasonId, setSeasonId] = useState(() => currentSeasonForDate().id);
+  // null until the admin picks a season; each division then opens on its own current season.
+  const [seasonId, setSeasonId] = useState<string | null>(null);
   useEffect(() => {
     setSelection({ uid, divisionId: uid ? readStoredAdminDivision(uid) : null });
   }, [uid]);
@@ -192,7 +198,7 @@ function AdminPage({
   preferredDivisionId: string | null;
   selectionReady: boolean;
   onSelectDivision: (divisionId: string) => void;
-  initialSeasonId: string;
+  initialSeasonId: string | null;
   onSeasonChange: (seasonId: string) => void;
 }): React.JSX.Element {
   const { firebaseUser, loading: authLoading } = useAuthUser();
@@ -254,6 +260,13 @@ function AdminPage({
   const [adminSeasonId, setAdminSeasonId] = useState(
     () => parseSeasonId(initialSeasonId)?.id ?? currentSeason.id,
   );
+  // With no season picked yet, open on the division's current season once it loads.
+  const seasonDefaulted = useRef(initialSeasonId !== null);
+  useEffect(() => {
+    if (seasonDefaulted.current || !division) return;
+    seasonDefaulted.current = true;
+    setAdminSeasonId(divisionCurrentSeason(division).id);
+  }, [division]);
   const [viewAsUser, setViewAsUser] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>("roster");
   // The roster shows every player on the season, waitlisted included — leaving them out
@@ -323,10 +336,11 @@ function AdminPage({
   // memberships for, so an older season's roster stays reachable, plus the selected season.
   const seasonOptions = useMemo(() => {
     const ids: string[] = [adminSeasonId];
+    if (division?.activeSeasonId) ids.push(division.activeSeasonId);
     divisionLevels.forEach((level) => ids.push(level.seasonId));
     rosteredSeasonsByUserId.forEach((seasons) => seasons.forEach((id) => ids.push(id)));
     return seasonOptionsWithData(ids);
-  }, [adminSeasonId, divisionLevels, rosteredSeasonsByUserId]);
+  }, [adminSeasonId, division?.activeSeasonId, divisionLevels, rosteredSeasonsByUserId]);
   const adminSeason =
     seasonOptions.find((season) => season.id === adminSeasonId) ?? currentSeason;
   const levelNameById = useMemo(
@@ -680,12 +694,16 @@ function AdminPage({
           const listed = divisionsSnap.docs
             .map((d) => ({ id: d.id, ...(d.data() as Omit<Division, "id">) }))
             .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
+          // The demo league sits in its own group at the end, apart from the real divisions,
+          // unless the account actually leads or plays in it.
           const relationOf = (d: Division): AdminDivisionRelation =>
             (d.leaderIds ?? []).includes(uid)
               ? "leader"
               : (d.playerIds ?? []).includes(uid) || d.id === viewer.divisionId
                 ? "player"
-                : "other";
+                : d.isDemo === true
+                  ? "demo"
+                  : "other";
           setDivisionOptions(
             listed.map((d) => ({ id: d.id, name: d.name || "Untitled division", relation: relationOf(d) })),
           );
@@ -695,6 +713,7 @@ function AdminPage({
             listed.find((d) => d.id === preferredDivisionId) ??
             listed.find((d) => relationOf(d) === "leader") ??
             listed.find((d) => d.id === viewer.divisionId) ??
+            listed.find((d) => relationOf(d) !== "demo") ??
             listed[0];
         } else {
           setDivisionOptions([]);
@@ -752,6 +771,32 @@ function AdminPage({
           divisionProfileSnap.docs.forEach((d) =>
             addProfile(d.id, d.data() as Omit<User, "id">),
           );
+          // Players whose active division is another one: their private user document is
+          // closed to this division's leaders, but their profile is readable to anyone who
+          // shares a division with them (profiles.divisionIds). Without this, an unassigned
+          // player or one returning from an earlier season was missing from the roster.
+          const unreadable = div.playerIds.filter((id) => !byId.has(id));
+          const sharedProfiles = await Promise.all(
+            unreadable.map((id) => getDoc(profileDoc(id)).catch(() => null)),
+          );
+          sharedProfiles.forEach((snap) => {
+            if (!snap?.exists() || byId.has(snap.id)) return;
+            const profile = snap.data();
+            byId.set(snap.id, {
+              id: snap.id,
+              displayName: profile.displayName ?? "Player",
+              email: profile.contactEmail ?? "",
+              phone: profile.contactPhone,
+              contactPreferences: { allowEmail: !!profile.contactEmail, allowSMS: !!profile.contactPhone, allowInApp: true },
+              divisionId: profile.divisionId,
+              role: profile.role ?? "player",
+              fcmTokens: [],
+              tipsEnabled: true,
+              isRegistered: true,
+              createdAt: 0,
+              updatedAt: typeof profile.updatedAt === "number" ? profile.updatedAt : 0,
+            });
+          });
           rankingFallbacks.forEach((ranking) => {
             if (byId.has(ranking.userId)) return;
             byId.set(ranking.userId, {
@@ -946,6 +991,23 @@ function AdminPage({
       successMessage: (done) => (done ? "Previous contact details restored." : ""),
       toastSuccess: false,
       errorMessage: "Couldn't undo the contact change. Try again.",
+    },
+  );
+
+  // Adds or removes a leader at once, apart from the detail form's Save: it changes who can
+  // manage the division, not this season's roster.
+  const changeLeader = useAsyncAction(
+    async (userId: string, leader: boolean) => {
+      if (!division) return "";
+      await setDivisionLeader({ divisionId: division.id, userId, leader });
+      const role = leader ? "division_leader" : "player";
+      setEditRole(role);
+      setDetailBaseline((baseline) => ({ ...baseline, role }));
+      return leader ? "Made a leader of this division." : "No longer a leader of this division.";
+    },
+    {
+      successMessage: (message) => message,
+      errorMessage: "Couldn't change who leads this division. Try again.",
     },
   );
 
@@ -1898,7 +1960,8 @@ function AdminPage({
     if (Object.keys(levelIds).length === 0 && adminSeasonLevels[0]) {
       levelIds[matchTypeOfLevel(adminSeasonLevels[0].id)] = adminSeasonLevels[0].id;
     }
-    const role = row.membership?.role === "division_leader" ? "division_leader" : "player";
+    // Leadership is the division's leaderIds; the membership's role only mirrors it.
+    const role = (division?.leaderIds ?? []).includes(p.id) ? "division_leader" : "player";
     const status = row.membership?.status === "waitlisted" ? "waitlisted" : "active";
     setNeedsMergeForUserId(p.id);
     setMergeSourceUserId("");
@@ -2003,7 +2066,7 @@ function AdminPage({
   const pageLoading = loading || !accessChecked;
   // A leader's list is one group and renders as before; an app developer's is grouped by
   // how they relate to each division, so the ones they run stay at the top.
-  const divisionPickerGroups = (["leader", "player", "other"] as const)
+  const divisionPickerGroups = (["leader", "player", "other", "demo"] as const)
     .map((relation) => ({
       relation,
       options: divisionOptions.filter((option) => option.relation === relation),
@@ -2109,6 +2172,25 @@ function AdminPage({
               </>
             ) : null}
           </p>
+        ) : null}
+
+        {division && !pageLoading && !viewAsUser ? (
+          <CurrentSeasonControl
+            division={division}
+            selectedSeasonId={adminSeasonId}
+            selectedSeasonName={adminSeason.name}
+          />
+        ) : null}
+
+        {!pageLoading && !viewAsUser && isAdminRole(viewer?.role) ? (
+          <LeagueAttention
+            divisionNames={new Map(divisionOptions.map((option) => [option.id, option.name] as const))}
+            currentDivisionId={division?.id ?? null}
+            onOpenDivision={(divisionId) => {
+              flushDraftLevels();
+              onSelectDivision(divisionId);
+            }}
+          />
         ) : null}
 
         {error ? (
@@ -2527,8 +2609,22 @@ function AdminPage({
         setEditName={setEditName}
         editLevelIds={editLevelIds}
         setEditLevelIds={setEditLevelIds}
-        editRole={editRole}
-        setEditRole={setEditRole}
+        leadership={
+          detailRow && division
+            ? {
+                isLeader: (division.leaderIds ?? []).includes(detailRow.player.id),
+                isSelf: detailRow.player.id === firebaseUser?.uid,
+                // Leaders add leaders and step down; only an admin removes someone else,
+                // and a division always keeps one leader.
+                canRemove:
+                  (division.leaderIds ?? []).length > 1 &&
+                  (detailRow.player.id === firebaseUser?.uid || isAdminRole(viewer?.role)),
+                registered: detailRow.player.isRegistered !== false,
+                action: changeLeader,
+                onChange: (leader: boolean) => void changeLeader.run(detailRow.player.id, leader),
+              }
+            : null
+        }
         editStatus={editStatus}
         setEditStatus={setEditStatus}
         editEmail={editEmail}
