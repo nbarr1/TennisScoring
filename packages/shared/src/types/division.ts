@@ -81,7 +81,15 @@ export interface Division {
   inviteCode: string;
   leaderIds: string[];
   playerIds: string[];
+  /**
+   * The season the division's leaders have marked as current (`spring-2026`). Every
+   * screen opens on it, new matches default to it, and results with no `seasonId`
+   * count in it. Unset means the calendar season (`currentSeasonForDate()`). Written
+   * only by the `setDivisionCurrentSeason` callable.
+   */
   activeSeasonId?: string;
+  /** Set by `pnpm demo:seed` on the demo league only. */
+  isDemo?: boolean;
   /**
    * Written by Cloud Functions on every whole-division ranking recalculation:
    * how many completed matches carry no `seasonId`. Those count in the active
@@ -128,6 +136,35 @@ export function defaultSeasonOptions(
       name: formatSeasonName(seasonYear, half),
     })),
   );
+}
+
+/**
+ * The season a division is in: the one its leaders marked current, or the calendar
+ * season when none is marked (or the mark is not a valid season id). Screens and
+ * forms default to this rather than to `currentSeasonForDate()`, so a season that
+ * runs past June 30 or December 31 stays current until a leader moves it on.
+ */
+export function divisionCurrentSeason(
+  division: Pick<Division, 'activeSeasonId'> | null | undefined,
+  date = new Date(),
+): Pick<Season, 'id' | 'year' | 'half' | 'name'> {
+  return parseSeasonId(division?.activeSeasonId) ?? currentSeasonForDate(date);
+}
+
+/**
+ * Whether the account leads this division (or is an app-wide admin). This is the
+ * test the rules and callables apply, so it is what decides whether a screen offers
+ * leader controls. `users.role === 'division_leader'` only says the account leads
+ * *some* division, and a leader of one division can be a player in another.
+ */
+export function canManageDivision(
+  division: Pick<Division, 'leaderIds'> | null | undefined,
+  uid: string | null | undefined,
+  role: unknown,
+): boolean {
+  if (!uid) return false;
+  if (role === 'admin' || role === 'app_developer') return true;
+  return !!division && Array.isArray(division.leaderIds) && division.leaderIds.includes(uid);
 }
 
 /** Reads a `spring-2026`-style season id, or `null` for anything else. */

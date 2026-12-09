@@ -977,3 +977,55 @@ describe('division visibility by role', () => {
     await assertFails(getDocs(collection(p1, 'divisions', 'divD', 'memberships')));
   });
 });
+
+describe('profiles of players active in another division', () => {
+  beforeEach(async () => {
+    await seed(async (db) => {
+      // `roamer` plays in divA but is active in divE. The syncProfileDivisions trigger
+      // keeps every profile's divisionIds equal to the divisions whose roster holds it.
+      await setDoc(doc(db, 'users', 'roamer'), { id: 'roamer', displayName: 'roamer', role: 'player', divisionId: 'divE' });
+      await setDoc(doc(db, 'profiles', 'roamer'), {
+        id: 'roamer',
+        displayName: 'roamer',
+        role: 'player',
+        divisionId: 'divE',
+        divisionIds: [DIVISION, 'divE'],
+      });
+      await setDoc(doc(db, 'profiles', 'p1'), {
+        id: 'p1',
+        displayName: 'p1',
+        role: 'player',
+        divisionId: DIVISION,
+        divisionIds: [DIVISION],
+      });
+      await setDoc(doc(db, 'profiles', 'outsider'), {
+        id: 'outsider',
+        displayName: 'outsider',
+        role: 'player',
+        divisionId: 'divB',
+        divisionIds: ['divB'],
+      });
+    });
+  });
+
+  it('lets players who share any division read each other, whichever is active', async () => {
+    await assertSucceeds(getDoc(doc(as('p1'), 'profiles', 'roamer')));
+    await assertSucceeds(getDoc(doc(as('roamer'), 'profiles', 'p1')));
+    await assertFails(getDoc(doc(as('outsider'), 'profiles', 'roamer')));
+    await assertFails(getDoc(doc(as('roamer'), 'profiles', 'outsider')));
+  });
+
+  it("lists everyone on the caller's active division's roster", async () => {
+    const found = await assertSucceeds(
+      getDocs(query(collection(as('p1'), 'profiles'), where('divisionIds', 'array-contains', DIVISION))),
+    );
+    assert.deepEqual(found.docs.map((d) => d.id).sort(), ['p1', 'roamer']);
+    await assertFails(
+      getDocs(query(collection(as('p1'), 'profiles'), where('divisionIds', 'array-contains', 'divB'))),
+    );
+  });
+
+  it('keeps divisionIds out of what a player can write', async () => {
+    await assertFails(updateDoc(doc(as('outsider'), 'profiles', 'outsider'), { divisionIds: ['divB', DIVISION] }));
+  });
+});

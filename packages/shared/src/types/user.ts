@@ -106,6 +106,13 @@ export interface PublicProfile {
    */
   contactEmail?: string;
   contactPhone?: string;
+  /**
+   * Every division whose roster (`playerIds` or `leaderIds`) holds this account, kept
+   * by the `syncProfileDivisions` trigger. The rules let players who share any of these
+   * divisions read the profile, so a player whose active division is another one still
+   * shows up for opponents and in direct-message search. Never written by clients.
+   */
+  divisionIds?: string[];
   updatedAt: number;
 }
 

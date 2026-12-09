@@ -39,6 +39,12 @@ export {
   createDivision,
   joinDivisionByCode,
 } from './divisions/divisionFunctions';
+export {
+  setDivisionLeader,
+  setActiveDivision,
+  setDivisionCurrentSeason,
+} from './divisions/leadershipFunctions';
+export { syncProfileDivisions } from './divisions/syncProfileDivisions';
 
 export { submitFeedback } from './feedback/submitFeedback';
 

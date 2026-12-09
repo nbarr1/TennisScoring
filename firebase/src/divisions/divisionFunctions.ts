@@ -360,7 +360,7 @@ async function uniqueInviteCode(
   throw new HttpsError('internal', 'Could not generate a unique invite code.');
 }
 
-async function addUserToDivisionChannel(
+export async function addUserToDivisionChannel(
   db: FirebaseFirestore.Firestore,
   divisionId: string,
   uid: string,
@@ -843,12 +843,16 @@ export const joinDivisionByCode = onCall(callableOptions, async (request) => {
   }
 
   await db.runTransaction(async (tx) => {
+    const userRef = db.collection('users').doc(uid);
+    // The profile mirrors the account's real role. Writing 'player' here showed a leader
+    // or admin who joined another division as a player until the next profile write.
+    const currentRole = (await tx.get(userRef)).data()?.role;
     tx.update(divisionRef, {
       playerIds: FieldValue.arrayUnion(uid),
       updatedAt: FieldValue.serverTimestamp(),
     });
     tx.set(
-      db.collection('users').doc(uid),
+      userRef,
       {
         divisionId: divisionRef.id,
         updatedAt: FieldValue.serverTimestamp(),
@@ -861,7 +865,7 @@ export const joinDivisionByCode = onCall(callableOptions, async (request) => {
         id: uid,
         displayName: request.auth?.token.name,
         divisionId: divisionRef.id,
-        role: 'player',
+        role: typeof currentRole === 'string' ? currentRole : 'player',
       }),
       { merge: true },
     );
@@ -1953,6 +1957,26 @@ export const removeDivisionMembership = onCall(callableOptions, async (request) 
   return { removed: targets.length, detachedFromDivision };
 });
 
+/**
+ * Another division whose roster still holds the account, for its new active division:
+ * one it leads first, then one it plays in. A leader of `divisionId` itself stays there,
+ * since leading keeps them in it. Undefined when there is none.
+ */
+async function otherRosteredDivision(
+  db: FirebaseFirestore.Firestore,
+  divisionId: string,
+  userId: string,
+): Promise<string | undefined> {
+  const [leading, playing] = await Promise.all([
+    db.collection('divisions').where('leaderIds', 'array-contains', userId).get(),
+    db.collection('divisions').where('playerIds', 'array-contains', userId).get(),
+  ]);
+  if (leading.docs.some((doc) => doc.id === divisionId)) return divisionId;
+  return [...leading.docs, ...playing.docs]
+    .map((doc) => doc.id)
+    .find((id) => id !== divisionId);
+}
+
 // Every step is idempotent, so a failed call can be repeated safely.
 async function detachPlayerFromDivision(
   db: FirebaseFirestore.Firestore,
@@ -1961,6 +1985,11 @@ async function detachPlayerFromDivision(
 ) {
   const userRef = db.collection('users').doc(userId);
   const userSnap = await userRef.get();
+  // Only move the pointer if it still names this division; a player already moved
+  // elsewhere keeps theirs. A player still on another division's roster moves to it
+  // rather than to no division at all, which sent them back to onboarding on mobile.
+  const pointsHere = userSnap.exists && userSnap.data()?.divisionId === divisionId;
+  const nextDivisionId = pointsHere ? await otherRosteredDivision(db, divisionId, userId) : undefined;
   await Promise.all([
     db.collection('divisions').doc(divisionId).set(
       {
@@ -1969,11 +1998,15 @@ async function detachPlayerFromDivision(
       },
       { merge: true },
     ),
-    // Only clear the pointer if it still names this division; a player already moved
-    // elsewhere must keep theirs.
-    userSnap.exists && userSnap.data()?.divisionId === divisionId
+    pointsHere
       ? userRef.set(
-          { divisionId: null, updatedAt: FieldValue.serverTimestamp() },
+          { divisionId: nextDivisionId ?? null, updatedAt: FieldValue.serverTimestamp() },
+          { merge: true },
+        )
+      : Promise.resolve(),
+    pointsHere
+      ? db.collection('profiles').doc(userId).set(
+          { divisionId: nextDivisionId ?? null, updatedAt: FieldValue.serverTimestamp() },
           { merge: true },
         )
       : Promise.resolve(),

@@ -437,7 +437,9 @@ describe('acceptInvite', () => {
 
   it('registers the account and joins the invite division', async () => {
     await seed({ placeholder: false });
+    await db.doc('channels/chat').set({ type: 'division', divisionId: DIVISION, participantIds: ['leader', 'p1'] });
     assert.deepEqual(await accept(), { success: true });
+    assert.ok((await get('channels/chat')).participantIds.includes(NEW_UID), 'joins the division chat');
 
     const invite = await get('invites/tok');
     assert.equal(invite.accepted, true);
@@ -536,5 +538,164 @@ describe('acceptInvite', () => {
       await rejectsWithCode(accept('missing'), 'not-found');
     }
     await rejectsWithCode(accept('missing'), 'resource-exhausted');
+  });
+});
+
+describe('setDivisionLeader', () => {
+  const setLeader = (userId, leader, caller = 'leader') =>
+    call('setDivisionLeader', { divisionId: DIVISION, userId, leader }, authFor(caller));
+
+  beforeEach(async () => {
+    const batch = db.batch();
+    batch.set(db.doc(`divisions/${DIVISION}`), { name: 'A', leaderIds: ['leader'], playerIds: ['leader', 'p1', 'ph'] });
+    batch.set(db.doc('divisions/divB'), { name: 'B', leaderIds: ['p2'], playerIds: ['p2'] });
+    batch.set(db.doc('users/leader'), { id: 'leader', role: 'division_leader', divisionId: DIVISION });
+    batch.set(db.doc('users/p1'), { id: 'p1', role: 'player', divisionId: DIVISION });
+    batch.set(db.doc('users/p2'), { id: 'p2', role: 'division_leader', divisionId: 'divB' });
+    batch.set(db.doc('users/ph'), { id: 'ph', role: 'player', divisionId: DIVISION, isRegistered: false });
+    batch.set(db.doc('users/admin'), { id: 'admin', role: 'admin', divisionId: null });
+    await batch.commit();
+  });
+
+  it('makes a rostered player a leader and raises their role', async () => {
+    await setLeader('p1', true);
+    assert.deepEqual((await get(`divisions/${DIVISION}`)).leaderIds.sort(), ['leader', 'p1']);
+    assert.equal((await get('users/p1')).role, 'division_leader');
+    assert.equal((await get('profiles/p1')).role, 'division_leader');
+  });
+
+  it('lets a leader step down once another leads, and lowers a role that leads nothing', async () => {
+    await rejectsWithCode(setLeader('leader', false), 'failed-precondition');
+    await setLeader('p1', true);
+    await setLeader('leader', false);
+    assert.deepEqual((await get(`divisions/${DIVISION}`)).leaderIds, ['p1']);
+    assert.equal((await get('users/leader')).role, 'player');
+  });
+
+  it('keeps division_leader for someone who still leads another division', async () => {
+    await db.doc(`divisions/${DIVISION}`).update({ leaderIds: ['leader', 'p2'], playerIds: ['leader', 'p1', 'ph', 'p2'] });
+    await setLeader('p2', false, 'p2');
+    assert.equal((await get('users/p2')).role, 'division_leader');
+  });
+
+  it('lets only an admin remove another leader', async () => {
+    await setLeader('p1', true);
+    await rejectsWithCode(setLeader('leader', false, 'p1'), 'permission-denied');
+    await setLeader('leader', false, 'admin');
+    assert.deepEqual((await get(`divisions/${DIVISION}`)).leaderIds, ['p1']);
+  });
+
+  it('never changes an admin role', async () => {
+    await db.doc(`divisions/${DIVISION}`).update({ playerIds: ['leader', 'p1', 'ph', 'admin'] });
+    await setLeader('admin', true);
+    assert.equal((await get('users/admin')).role, 'admin');
+  });
+
+  it('refuses placeholders, outsiders, and callers who do not lead', async () => {
+    await rejectsWithCode(setLeader('ph', true), 'failed-precondition');
+    await rejectsWithCode(setLeader('p2', true), 'failed-precondition');
+    await rejectsWithCode(setLeader('p1', true, 'p1'), 'permission-denied');
+  });
+});
+
+describe('setActiveDivision', () => {
+  const activate = (divisionId, caller = 'p1') => call('setActiveDivision', { divisionId }, authFor(caller));
+
+  beforeEach(async () => {
+    const batch = db.batch();
+    batch.set(db.doc(`divisions/${DIVISION}`), { name: 'A', leaderIds: ['leader'], playerIds: ['leader', 'p1'] });
+    batch.set(db.doc('divisions/divB'), { name: 'B', leaderIds: ['p2'], playerIds: ['p2', 'p1'] });
+    batch.set(db.doc('divisions/divC'), { name: 'C', leaderIds: ['p2'], playerIds: ['p2'] });
+    batch.set(db.doc('users/p1'), { id: 'p1', role: 'player', divisionId: DIVISION });
+    batch.set(db.doc('users/admin'), { id: 'admin', role: 'admin', divisionId: null });
+    await batch.commit();
+  });
+
+  it('switches to another division whose roster holds the caller', async () => {
+    await activate('divB');
+    assert.equal((await get('users/p1')).divisionId, 'divB');
+    assert.equal((await get('profiles/p1')).divisionId, 'divB');
+  });
+
+  it('refuses a division the caller is not in, except for an admin', async () => {
+    await rejectsWithCode(activate('divC'), 'permission-denied');
+    await activate('divC', 'admin');
+    assert.equal((await get('users/admin')).divisionId, 'divC');
+  });
+});
+
+describe('setDivisionCurrentSeason', () => {
+  const setSeason = (seasonId, caller = 'leader') =>
+    call('setDivisionCurrentSeason', { divisionId: DIVISION, seasonId }, authFor(caller));
+
+  beforeEach(async () => {
+    const batch = db.batch();
+    batch.set(db.doc(`divisions/${DIVISION}`), { name: 'A', leaderIds: ['leader'], playerIds: ['leader', 'p1'] });
+    batch.set(db.doc('users/leader'), { id: 'leader', role: 'division_leader', divisionId: DIVISION });
+    batch.set(db.doc('users/p1'), { id: 'p1', role: 'player', divisionId: DIVISION });
+    await batch.commit();
+  });
+
+  it('marks and clears the current season', async () => {
+    await setSeason('spring-2026');
+    assert.equal((await get(`divisions/${DIVISION}`)).activeSeasonId, 'spring-2026');
+    await setSeason(null);
+    assert.equal((await get(`divisions/${DIVISION}`)).activeSeasonId, undefined);
+  });
+
+  it('refuses a malformed season and a caller who does not lead', async () => {
+    await rejectsWithCode(setSeason('summer-2026'), 'invalid-argument');
+    await rejectsWithCode(setSeason('spring-2026', 'p1'), 'permission-denied');
+  });
+});
+
+describe('syncProfileDivisions', () => {
+  const change = (before, after) =>
+    functions.syncProfileDivisions.run({
+      params: { divisionId: DIVISION },
+      data: { before: { data: () => before }, after: { data: () => after } },
+    });
+
+  it('adds and removes the division on rostered profiles', async () => {
+    await db.doc('profiles/p1').set({ id: 'p1', divisionIds: ['divB'] });
+    await db.doc('profiles/p2').set({ id: 'p2', divisionIds: [DIVISION] });
+    await change({ playerIds: ['p2'], leaderIds: [] }, { playerIds: ['p1'], leaderIds: [] });
+    assert.deepEqual((await get('profiles/p1')).divisionIds.sort(), ['divA', 'divB']);
+    assert.deepEqual((await get('profiles/p2')).divisionIds, []);
+  });
+
+  it('skips an account with no profile instead of creating one', async () => {
+    await change(undefined, { playerIds: ['ghost'], leaderIds: [] });
+    assert.equal(await get('profiles/ghost'), undefined);
+  });
+});
+
+describe('removeDivisionMembership and the active division', () => {
+  beforeEach(async () => {
+    const batch = db.batch();
+    batch.set(db.doc(`divisions/${DIVISION}`), { name: 'A', leaderIds: ['leader'], playerIds: ['leader', 'p1'] });
+    batch.set(db.doc('divisions/divB'), { name: 'B', leaderIds: ['p2'], playerIds: ['p2', 'p1'] });
+    batch.set(db.doc('users/leader'), { id: 'leader', role: 'division_leader', divisionId: DIVISION });
+    batch.set(db.doc('users/p1'), { id: 'p1', role: 'player', divisionId: DIVISION, displayName: 'p1' });
+    batch.set(db.doc(`divisions/${DIVISION}/memberships/${SEASON}_L1_p1`), {
+      divisionId: DIVISION,
+      seasonId: SEASON,
+      divisionLevelId: 'L1',
+      userId: 'p1',
+      role: 'player',
+      status: 'active',
+    });
+    await batch.commit();
+  });
+
+  it("moves a removed player's active division to another division they're on", async () => {
+    const result = await call(
+      'removeDivisionMembership',
+      { divisionId: DIVISION, seasonId: SEASON, userId: 'p1' },
+      authFor('leader'),
+    );
+    assert.equal(result.detachedFromDivision, true);
+    assert.equal((await get('users/p1')).divisionId, 'divB');
+    assert.equal((await get('profiles/p1')).divisionId, 'divB');
   });
 });

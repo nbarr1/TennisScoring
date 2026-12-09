@@ -3,7 +3,7 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { createHash } from 'node:crypto';
 import { isAdminRole } from '@tennis/shared';
-import { publicProfileUpdate, transferPlaceholderRecords } from '../divisions/divisionFunctions';
+import { addUserToDivisionChannel, publicProfileUpdate, transferPlaceholderRecords } from '../divisions/divisionFunctions';
 import { recalculateRankings } from '../matches/matchFunctions';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
 import { assertNotDemoAccount } from '../auth/demoAccount';
@@ -363,6 +363,13 @@ export const acceptInvite = onCall(async (request) => {
     return { inviteData, displayName: displayName as string | undefined };
   });
   const inviteDivisionId = inviteData.divisionId as string | undefined;
+
+  // Joining by code puts the player in the division chat; an invite must too. A
+  // placeholder's level moves over with transferPlaceholderRecords below, which writes
+  // no roster change that would add them later.
+  if (inviteDivisionId) {
+    await addUserToDivisionChannel(db, inviteDivisionId, uid);
+  }
 
   if (inviteDivisionId) {
     const placeholderSnap = await db
