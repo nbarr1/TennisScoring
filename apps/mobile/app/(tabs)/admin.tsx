@@ -27,6 +27,8 @@ import {
   useAppealsAwaitingDecision,
   resolveMessageReport,
   readableUserDoc,
+  setDivisionLeader,
+  setDivisionCurrentSeason,
 } from "@tennis/firebase-client";
 import { useAppStore } from "../../store/appStore";
 import { KeyboardAwareScrollView } from "../../components/KeyboardSafeView";
@@ -57,9 +59,9 @@ import {
   useContentWidth,
 } from "../../theme";
 import {
-  currentSeasonForDate,
-  defaultSeasonOptions,
+  divisionCurrentSeason,
   divisionLevelMatchType,
+  seasonOptionsWithData,
   formatDivisionLevelName,
   formatScoreDisplay,
   type Division,
@@ -72,6 +74,7 @@ import {
   type PlayerRanking,
   type User,
   isMatchParticipant,
+  isAdminRole,
   isPrivilegedRole,
 } from "@tennis/shared";
 
@@ -153,14 +156,29 @@ export default function AdminScreen() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadRetryKey, setLoadRetryKey] = useState(0);
-  const currentSeason = currentSeasonForDate();
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
+  // Leaders of several divisions, and app admins, pick which one to manage.
+  const [divisionChoices, setDivisionChoices] = useState<Division[]>([]);
+  const [pickedDivisionId, setPickedDivisionId] = useState<string | null>(null);
+  // The division's current season (its leaders can hold it past the calendar's
+  // boundaries), until a season is picked here.
+  const currentSeason = divisionCurrentSeason(division);
+  const [pickedSeasonId, setSeasonId] = useState<string | null>(null);
+  const seasonId = pickedSeasonId ?? currentSeason.id;
+  const { levels: divisionLevels } = useDivisionLevels(division?.id);
+  // The default window plus every season this division has levels in.
+  const seasonOptions = useMemo(
+    () =>
+      seasonOptionsWithData([
+        ...divisionLevels.map((level) => level.seasonId),
+        division?.activeSeasonId,
+        seasonId,
+      ]),
+    [divisionLevels, division?.activeSeasonId, seasonId],
+  );
   // Page-level season: the level editor, roster levels, exports, and the
   // scheduler all work on this one season, like the web admin page.
-  const [seasonId, setSeasonId] = useState(currentSeason.id);
   const selectedSeason =
     seasonOptions.find((season) => season.id === seasonId) ?? currentSeason;
-  const { levels: divisionLevels } = useDivisionLevels(division?.id);
   const levelsForSeason = divisionLevels.filter((l) => l.seasonId === seasonId);
   const {
     memberships,
@@ -235,10 +253,12 @@ export default function AdminScreen() {
     }
     setLoading(true);
     setLoadError(null);
-    const q = query(
-      divisionsCol(),
-      where("leaderIds", "array-contains", user.id),
-    );
+    // App admins manage every division, as on the web admin page; anyone else, the
+    // divisions they lead.
+    const seesAll = isAdminRole(user.role);
+    const q = seesAll
+      ? query(divisionsCol())
+      : query(divisionsCol(), where("leaderIds", "array-contains", user.id));
     let activeId = 0;
     const unsub = onSnapshot(
       q,
@@ -249,11 +269,28 @@ export default function AdminScreen() {
           let div: Division | null = null;
 
           if (!snap.empty) {
-            div = {
-              id: snap.docs[0].id,
-              ...(snap.docs[0].data() as Omit<Division, "id">),
-            };
+            const listed = snap.docs
+              .map((d) => ({ ...(d.data() as Omit<Division, "id">), id: d.id }))
+              .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
+            const leads = (d: Division) => (d.leaderIds ?? []).includes(user.id);
+            // Divisions the account leads come first; the demo league goes last.
+            setDivisionChoices(
+              [...listed].sort(
+                (a, b) =>
+                  Number(!leads(a)) - Number(!leads(b)) ||
+                  Number(a.isDemo === true) - Number(b.isDemo === true),
+              ),
+            );
+            // The chosen division while it is still listed, then one the account
+            // leads, then its active division, then the first real one by name.
+            div =
+              listed.find((d) => d.id === pickedDivisionId) ??
+              listed.find(leads) ??
+              listed.find((d) => d.id === user.divisionId) ??
+              listed.find((d) => d.isDemo !== true) ??
+              listed[0];
           } else if (user.divisionId) {
+            setDivisionChoices([]);
             const divisionSnap = await getDoc(divisionDoc(user.divisionId));
             if (divisionSnap.exists()) {
               div = {
@@ -351,7 +388,47 @@ export default function AdminScreen() {
       activeId++;
       unsub();
     };
-  }, [user?.id, user?.divisionId, loadRetryKey]);
+  }, [user?.id, user?.divisionId, user?.role, pickedDivisionId, loadRetryKey]);
+
+  // Leaders add leaders and step down once another leader exists; only an app
+  // admin removes someone else. The server enforces the same.
+  const changeLeader = useAsyncAction(
+    async (player: User, leader: boolean) => {
+      if (!division) return "";
+      if (!leader) {
+        const confirmed = await confirmAction({
+          title: player.id === user?.id ? "Step down as leader?" : `Remove ${player.displayName} as leader?`,
+          message: `They stay on the roster as a player, but can no longer manage ${division.name}.`,
+          confirmLabel: player.id === user?.id ? "Step down" : "Remove as leader",
+        });
+        if (!confirmed) return "";
+      }
+      await setDivisionLeader({ divisionId: division.id, userId: player.id, leader });
+      return leader
+        ? `${player.displayName} now leads ${division.name}.`
+        : `${player.displayName} no longer leads ${division.name}.`;
+    },
+    {
+      successMessage: (message) => message || undefined,
+      errorMessage: "Couldn't change who leads this division. Try again.",
+    },
+  );
+
+  // Marks the season being worked on as the division's current one, or goes back
+  // to following the calendar.
+  const changeCurrentSeason = useAsyncAction(
+    async (nextSeasonId: string | null) => {
+      if (!division) return "";
+      await setDivisionCurrentSeason({ divisionId: division.id, seasonId: nextSeasonId });
+      return nextSeasonId
+        ? `${selectedSeason.name} is now the current season.`
+        : "The current season now follows the calendar.";
+    },
+    {
+      successMessage: (message) => message || undefined,
+      errorMessage: "Couldn't change the current season. Try again.",
+    },
+  );
 
   const create = useAsyncAction(
     async (name: string) => {
@@ -915,9 +992,49 @@ export default function AdminScreen() {
         <Text style={styles.pageTitle} accessibilityRole="header">
           {division.name}
         </Text>
+        {divisionChoices.length > 1 ? (
+          <View style={styles.chipRow}>
+            {divisionChoices.map((choice) => (
+              <Chip
+                key={choice.id}
+                label={choice.isDemo ? `${choice.name} (demo)` : choice.name}
+                accessibilityLabel={`Manage ${choice.name}`}
+                selected={division.id === choice.id}
+                onPress={() => {
+                  if (choice.id === division.id) return;
+                  setPickedDivisionId(choice.id);
+                  setSeasonId(null);
+                  setEditingLevelId(null);
+                }}
+              />
+            ))}
+          </View>
+        ) : null}
         <Text style={styles.hint}>
           {plural(seasonPlayers.length, "player")} · Working on {selectedSeason.name}
+          {seasonId === currentSeason.id ? " (current season)" : ""}
         </Text>
+        {seasonId !== currentSeason.id || !division.activeSeasonId ? (
+          <Button
+            label={
+              seasonId !== currentSeason.id
+                ? `Make ${selectedSeason.name} the current season`
+                : `Keep ${selectedSeason.name} current past its end date`
+            }
+            variant="quiet"
+            size="compact"
+            pending={changeCurrentSeason.pending}
+            onPress={() => void changeCurrentSeason.run(seasonId)}
+          />
+        ) : (
+          <Button
+            label="Follow the calendar for the current season"
+            variant="quiet"
+            size="compact"
+            pending={changeCurrentSeason.pending}
+            onPress={() => void changeCurrentSeason.run(null)}
+          />
+        )}
         <View style={styles.chipRow}>
           {seasonOptions.map((season) => (
             <Chip
@@ -1165,7 +1282,31 @@ export default function AdminScreen() {
                         </Text>
                       </View>
                     ) : null}
-                    {onRoster &&
+                    {p.isRegistered !== false &&
+                    (!isLeader ||
+                      (division.leaderIds.length > 1 &&
+                        (p.id === user?.id || isAdminRole(user?.role)))) ? (
+                      <Button
+                        label={
+                          isLeader
+                            ? p.id === user?.id
+                              ? "Step down as leader"
+                              : "Remove as leader"
+                            : "Make a leader"
+                        }
+                        accessibilityLabel={
+                          isLeader
+                            ? `Remove ${p.displayName} as a leader of ${division.name}`
+                            : `Make ${p.displayName} a leader of ${division.name}`
+                        }
+                        variant="quiet"
+                        size="compact"
+                        style={styles.levelButton}
+                        pending={changeLeader.pending}
+                        onPress={() => void changeLeader.run(p, !isLeader)}
+                      />
+                    ) : null}
+                                        {onRoster &&
                     assignableLevels.length > 0 &&
                     !membershipsUnavailable ? (
                       <Button

@@ -740,8 +740,14 @@ service cloud.firestore {
           request.auth.uid in request.resource.data.participantIds &&
           request.resource.data.createdAt is number &&
           getUserData().get('divisionId', null) != null &&
-          getUserDataById(request.resource.data.participantIds[0]).get('divisionId', null) == getUserData().divisionId &&
-          getUserDataById(request.resource.data.participantIds[1]).get('divisionId', null) == getUserData().divisionId;
+          inCallersDivision(request.resource.data.participantIds[0]) &&
+          inCallersDivision(request.resource.data.participantIds[1]);
+      }
+
+      // Active in the caller's active division, or on its roster while active elsewhere.
+      function inCallersDivision(uid) {
+        return getUserDataById(uid).get('divisionId', null) == getUserData().divisionId ||
+          isUserInDivisionRoster(getUserData().divisionId, uid);
       }
 
       allow read: if isChannelParticipant(resource.data);
@@ -833,8 +839,11 @@ service cloud.firestore {
       function validReportedMessage() {
         let channel = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)).data;
         let message = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)/messages/$(request.resource.data.messageId)).data;
+        // The report's division is the chat's own; a direct conversation has none, so it
+        // is the reporter's. Either way the reporter belongs to it, active there or not.
         return isChannelParticipant(channel) &&
-          isDivisionAffiliated(request.resource.data.divisionId) &&
+          (isDivisionAffiliated(request.resource.data.divisionId) ||
+            isDivisionRosterMember(request.resource.data.divisionId)) &&
           (channel.get('divisionId', request.resource.data.divisionId) == request.resource.data.divisionId) &&
           request.resource.data.messageContent == message.content &&
           request.resource.data.messageSenderId == message.senderId &&

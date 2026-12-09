@@ -286,6 +286,12 @@ function AcceptInviteContent(): React.JSX.Element {
               ? `Accept the invite${preview.divisionId ? ' to join your division' : ''}. Your profile opens next.`
               : 'Verify your email address first, then come back here to accept.'}
           </p>
+          {preview.divisionId && emailVerified ? (
+            <p style={styles.body}>
+              If you already play in another division, this one becomes your active division. You can switch back
+              from your dashboard or profile.
+            </p>
+          ) : null}
           {error && <InlineAlert tone="error">{error}</InlineAlert>}
           {success && <InlineAlert tone="success">{success}</InlineAlert>}
           <Button fullWidth pending={accepting} pendingLabel="Accepting…" onClick={() => void acceptAsCurrentUser()}>

@@ -14,7 +14,7 @@ import {
 } from '@tennis/shared';
 import type { Match, MatchAppeal, RecordedSetInput } from '@tennis/shared';
 
-import { buildManualCompletedScore, checkIsLeader, sanitizeRecordedSets } from './matchFunctions';
+import { buildManualCompletedScore, checkIsLeader, leagueAdminIds, sanitizeRecordedSets } from './matchFunctions';
 import { sendPushToUsers } from '../notifications/push';
 import { assertVerifiedEmail } from '../auth/verifiedEmail';
 
@@ -393,11 +393,17 @@ async function notifyReviewersOfAppeal(db: Db, match: Match, matchId: string, re
       ...(division?.leaderId ? [division.leaderId as string] : []),
     ]),
   ].filter((id) => !isMatchParticipant(match, id));
-  if (!leaderIds.length) return;
+  // Only a leader or admin who didn't play may decide. When every leader played
+  // (or the division has none), the league's admins are told instead, or the
+  // appeal would sit with nobody aware of it.
+  const reviewerIds = leaderIds.length
+    ? leaderIds
+    : await leagueAdminIds(db, new Set(match.playerIds ?? []));
+  if (!reviewerIds.length) return;
 
   const side = sideOfPlayer(match, requestedBy);
   const name = side ? sideDisplayName(match, side).trim() : '';
-  await sendPushToUsers(db, leaderIds, {
+  await sendPushToUsers(db, reviewerIds, {
     notification: {
       title: 'Result appeal',
       body: `${name || 'A player'} asked for a review of a confirmed result. Your decision is needed.`,

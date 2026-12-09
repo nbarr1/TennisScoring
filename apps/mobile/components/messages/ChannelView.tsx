@@ -289,10 +289,16 @@ const MessageBubble = React.memo(function MessageBubble({
 export function ChannelView({
   channelId,
   channelType,
+  channelDivisionId,
 }: {
   channelId: string;
   /** Picks the empty-state copy; unknown until the channel list loads. */
   channelType?: Channel["type"];
+  /**
+   * A division chat's own division. A report from it goes to that division's
+   * leaders, which is not always the reader's active division.
+   */
+  channelDivisionId?: string | null;
 }) {
   const colors = useColors();
   const styles = useStyles();
@@ -404,7 +410,8 @@ export function ChannelView({
         reportedBy: user.id,
         reason: reportReason,
         note: reportNote,
-        divisionId: user.divisionId,
+        divisionId:
+          (channelType === "division" && channelDivisionId) || user.divisionId,
       });
     },
     {

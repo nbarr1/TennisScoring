@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -16,15 +16,20 @@ import {
   useDivisionLevels,
   useDivisionMemberships,
   usePlayerMatches,
+  usePlayoffBrackets,
+  useDivision,
 } from "@tennis/firebase-client";
 import {
   canRespondToReport,
-  currentSeasonForDate,
-  defaultSeasonOptions,
+  divisionCurrentSeason,
+  playoffRoundName,
+  playoffRounds,
+  seasonOptionsWithData,
   isPrivilegedRole,
   sideOfPlayer,
   type DivisionMatchType,
   type DivisionMembershipStatus,
+  type PlayoffBracket,
 } from "@tennis/shared";
 import { useAppStore } from "../../store/appStore";
 import {
@@ -217,7 +222,10 @@ function StandingsContent({
   const isDoubles = matchType === "doubles";
   const rankingFilters = { seasonId, divisionLevelId };
   const singles = useRankings(isDoubles ? null : divisionId, rankingFilters);
-  const doubles = useDoublesRankings(isDoubles ? divisionId : null, rankingFilters);
+  const doubles = useDoublesRankings(
+    isDoubles ? divisionId : null,
+    rankingFilters,
+  );
   const loading = isDoubles ? doubles.loading : singles.loading;
   const loadError = isDoubles ? doubles.error : singles.error;
   // Memoized so each row keeps its identity across unrelated re-renders (the
@@ -243,7 +251,8 @@ function StandingsContent({
     () => recalculateDivisionRankings(divisionId),
     {
       successMessage: "Rankings recalculated",
-      errorMessage: "Couldn't recalculate rankings. Check your connection and try again.",
+      errorMessage:
+        "Couldn't recalculate rankings. Check your connection and try again.",
     },
   );
   const [recalcDone, setRecalcDone] = useState(false);
@@ -420,8 +429,9 @@ function StandingsContent({
           />
           {showTiebreakers && (
             <Text style={styles.tiebreakerText}>
-              Ranked by matches won. Ties are decided by sets won, games won, game
-              differential, then head-to-head results. Only confirmed results count.
+              Ranked by matches won. Ties are decided by sets won, games won,
+              game differential, then head-to-head results. Only confirmed
+              results count.
             </Text>
           )}
           {recalcControls}
@@ -431,7 +441,9 @@ function StandingsContent({
             importantForAccessibility="no-hide-descendants"
           >
             <Text style={[styles.rankHeader, { width: widths.rank }]}>#</Text>
-            <Text style={styles.playerHeader}>{isDoubles ? "Team" : "Player"}</Text>
+            <Text style={styles.playerHeader}>
+              {isDoubles ? "Team" : "Player"}
+            </Text>
             <Text
               style={[styles.recordHeader, { width: widths.record }]}
               {...FIT_ONE_LINE}
@@ -467,15 +479,32 @@ function useNeedsYouItems(
   let toConfirm = 0;
   let toSubmit = 0;
   let proposals = 0;
+  // Waiting items in the player's other divisions. The Matches tab lists the
+  // active division only, so these need a switch on Profile first.
+  let elsewhere = 0;
   if (userId) {
     for (const m of matches) {
-      // Only this division's matches, which is what the Matches tab lists.
-      if (m.divisionId !== divisionId) continue;
       const side = sideOfPlayer(m, userId);
       if (!side) continue;
+      if (m.divisionId !== divisionId) {
+        if (
+          m.status === "in_progress" ||
+          (m.status === "pending_report" &&
+            (!m.reportSubmission ||
+              canRespondToReport(
+                m,
+                userId,
+                m.reportSubmission?.submittedBy,
+              ))) ||
+          (m.status === "proposed" && side === "player2")
+        )
+          elsewhere += 1;
+        continue;
+      }
       if (m.status === "in_progress") live += 1;
       // Live scoring finished, but nobody has submitted the result yet.
-      else if (m.status === "pending_report" && !m.reportSubmission) toSubmit += 1;
+      else if (m.status === "pending_report" && !m.reportSubmission)
+        toSubmit += 1;
       else if (
         m.status === "pending_report" &&
         canRespondToReport(m, userId, m.reportSubmission?.submittedBy)
@@ -496,6 +525,9 @@ function useNeedsYouItems(
       : null,
     proposals > 0
       ? `${proposals} ${proposals === 1 ? "proposal" : "proposals"} to accept or decline`
+      : null,
+    elsewhere > 0
+      ? `${elsewhere} ${elsewhere === 1 ? "item" : "items"} in your other divisions. Switch division on Profile to respond.`
       : null,
   ].filter((item): item is string => !!item);
 }
@@ -524,27 +556,77 @@ function NeedsYouCard({ items }: { items: string[] }) {
   );
 }
 
+/** One playoff bracket, round by round, so players can follow it. */
+function PlayoffCard({ bracket }: { bracket: PlayoffBracket }) {
+  const styles = useStyles();
+  const name = (id: string | null) =>
+    id ? (bracket.playerNames[id] ?? "Unknown player") : "To be decided";
+  const champion = bracket.championId ? name(bracket.championId) : null;
+  return (
+    <Card style={styles.needsCard}>
+      <Text style={styles.needsTitle} accessibilityRole="header">
+        {bracket.name}
+      </Text>
+      {champion ? (
+        <Text style={styles.needsItem}>Champion: {champion}</Text>
+      ) : null}
+      {playoffRounds(bracket.slots, bracket.totalRounds).map((round, index) => (
+        <View key={index} style={styles.playoffRound}>
+          <Text style={styles.playoffRoundName}>
+            {playoffRoundName(index + 1, bracket.totalRounds)}
+          </Text>
+          {round.map((slot) =>
+            slot.bye ? null : (
+              <Text key={slot.slot} style={styles.needsItem}>
+                {slot.winnerId === slot.player1Id && slot.winnerId ? "✓ " : ""}
+                {name(slot.player1Id)} v{" "}
+                {slot.winnerId === slot.player2Id && slot.winnerId ? "✓ " : ""}
+                {name(slot.player2Id)}
+                {slot.walkover ? " (walkover)" : ""}
+              </Text>
+            ),
+          )}
+        </View>
+      ))}
+    </Card>
+  );
+}
+
 export default function RankingsScreen() {
   const styles = useStyles();
   const divisionId = useAppStore((state) => state.divisionId);
   const userId = useAppStore((state) => state.user?.id);
   const needsItems = useNeedsYouItems(userId, divisionId);
   const router = useRouter();
-  const seasonOptions = useMemo(() => defaultSeasonOptions(), []);
+  const { division } = useDivision(divisionId);
   // Matches web's dashboard: standings are scoped to one season at a time, since
   // matches from every season otherwise pool into a single all-time ranking.
-  const [selectedSeasonId, setSelectedSeasonId] = useState(
-    () => currentSeasonForDate().id,
-  );
+  // The default is the division's current season, which its leaders can hold
+  // past the calendar's boundaries.
+  const [chosenSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const selectedSeasonId = chosenSeasonId ?? divisionCurrentSeason(division).id;
+  useEffect(() => {
+    setSelectedSeasonId(null);
+  }, [divisionId]);
   // null follows the format of the player's own level until they pick one.
   const [matchTypeChoice, setMatchTypeFilter] =
     useState<DivisionMatchType | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   // null follows the player's own level; "all" pools every level.
   const [levelChoice, setLevelChoice] = useState<string | null>(null);
+  const { levels } = useDivisionLevels(divisionId);
+  const seasonOptions = useMemo(
+    () =>
+      seasonOptionsWithData([
+        ...levels.map((level) => level.seasonId),
+        division?.activeSeasonId,
+      ]),
+    [levels, division?.activeSeasonId],
+  );
+  const { brackets } = usePlayoffBrackets(divisionId, selectedSeasonId);
+  const shownBrackets = brackets.filter((b) => b.status !== "cancelled");
   const seasonName =
     seasonOptions.find((s) => s.id === selectedSeasonId)?.name ?? "";
-  const { levels } = useDivisionLevels(divisionId);
   const { memberships } = useDivisionMemberships(
     divisionId,
     selectedSeasonId,
@@ -571,7 +653,8 @@ export default function RankingsScreen() {
   // and format can be picked.
   const seasonLevels = levels.filter(
     (level) =>
-      level.seasonId === selectedSeasonId && level.matchType === matchTypeFilter,
+      level.seasonId === selectedSeasonId &&
+      level.matchType === matchTypeFilter,
   );
   const myLevelId = memberships.find(
     (m) =>
@@ -633,7 +716,9 @@ export default function RankingsScreen() {
               <Chip
                 key={level.id}
                 accessibilityLabel={`Show ${level.name} standings${level.id === myLevelId ? ", your level" : ""}`}
-                label={level.id === myLevelId ? `${level.name} (yours)` : level.name}
+                label={
+                  level.id === myLevelId ? `${level.name} (yours)` : level.name
+                }
                 selected={activeLevelId === level.id}
                 onPress={() => setLevelChoice(level.id)}
               />
@@ -669,7 +754,18 @@ export default function RankingsScreen() {
         levelName={activeLevelName}
         matchType={matchTypeFilter}
         filters={filters}
-        lead={needsItems.length > 0 ? <NeedsYouCard items={needsItems} /> : null}
+        lead={
+          needsItems.length > 0 || shownBrackets.length > 0 ? (
+            <>
+              {needsItems.length > 0 ? (
+                <NeedsYouCard items={needsItems} />
+              ) : null}
+              {shownBrackets.map((bracket) => (
+                <PlayoffCard key={bracket.id} bracket={bracket} />
+              ))}
+            </>
+          ) : null
+        }
         onRetry={() => setRetryKey((k) => k + 1)}
       />
     </Screen>
@@ -698,6 +794,8 @@ const useStyles = makeStyles((colors) =>
     needsCard: { gap: spacing.xs, marginBottom: spacing.sm },
     needsTitle: { ...typography.heading, color: colors.primary },
     needsItem: { ...typography.body, color: colors.text },
+    playoffRound: { gap: 2, marginTop: spacing.xs },
+    playoffRoundName: { ...typography.caption, color: colors.textMuted },
     myCard: { gap: spacing.xs, marginBottom: spacing.xs, ...elevations.low },
     myHeadline: { ...typography.heading, color: colors.primary },
     myDetail: { ...typography.bodySmall, color: colors.textMuted },
@@ -782,7 +880,11 @@ const useStyles = makeStyles((colors) =>
       paddingBottom: spacing.sm,
     },
     detailLabel: { ...typography.caption, color: colors.textMuted },
-    detailValue: { ...typography.caption, color: colors.text, fontWeight: "700" },
+    detailValue: {
+      ...typography.caption,
+      color: colors.text,
+      fontWeight: "700",
+    },
     infoButton: { alignSelf: "flex-start" },
     tiebreakerText: {
       ...typography.bodySmall,
@@ -793,6 +895,10 @@ const useStyles = makeStyles((colors) =>
     },
     recalcBlock: { gap: spacing.sm, alignSelf: "stretch" },
     recalcBtn: { alignSelf: "flex-start" },
-    emptyActions: { gap: spacing.md, alignItems: "stretch", alignSelf: "stretch" },
+    emptyActions: {
+      gap: spacing.md,
+      alignItems: "stretch",
+      alignSelf: "stretch",
+    },
   }),
 );

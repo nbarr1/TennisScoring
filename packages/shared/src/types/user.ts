@@ -126,3 +126,16 @@ export interface UserProfile {
   contactPreferences: ContactPreferences;
   availability?: Availability;
 }
+
+/**
+ * The uid prefix of the demo league's accounts (`pnpm demo:seed`). Firebase Auth never
+ * generates a uid with a hyphen, so only an account created with a chosen uid carries it.
+ * The functions also honor a `demo: true` token claim; screens use the uid, which they
+ * have without reading the token.
+ */
+export const DEMO_ACCOUNT_UID_PREFIX = 'demo-';
+
+/** True for a demo league account, which can't create divisions or join real ones. */
+export function isDemoAccountId(uid: string | null | undefined): boolean {
+  return typeof uid === 'string' && uid.startsWith(DEMO_ACCOUNT_UID_PREFIX);
+}

@@ -284,7 +284,9 @@ export default function MessagesPage(): React.JSX.Element {
               channel={active}
               currentUserId={firebaseUser?.uid ?? ""}
               currentUserName={profile?.displayName ?? firebaseUser?.displayName ?? "You"}
-              divisionId={profile?.divisionId}
+              // A report goes to the leaders of the chat's own division; a direct
+              // conversation has none, so the reporter's active division reviews it.
+              divisionId={(active.type === "division" && active.divisionId) || profile?.divisionId}
               blockedUserIds={blockedUserIds}
               title={channelLabel(active)}
               onBack={() => setActiveId(null)}

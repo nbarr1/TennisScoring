@@ -2,6 +2,7 @@
 
 export const dynamic = 'force-dynamic';
 
+import { isDemoAccountId } from '@tennis/shared';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { IconArrowLeft, IconCopy, IconUsersGroup, IconPlus } from '@tabler/icons-react';
@@ -221,13 +222,21 @@ export default function DivisionOnboardingPage(): React.JSX.Element {
                 <span style={styles.optionBody}>Your division leader can give you the code.</span>
               </span>
             </button>
-            <button type="button" style={styles.option} className="lift" onClick={() => goTo('create')}>
-              <IconPlus size={28} stroke={1.5} aria-hidden="true" color={color.courtGreen} />
-              <span style={styles.optionText}>
-                <span style={styles.optionTitle}>Create a division</span>
-                <span style={styles.optionBody}>For leaders starting a new league. You&apos;ll run its roster and seasons.</span>
-              </span>
-            </button>
+            {/* Demo accounts can't create divisions; the server refuses them. */}
+            {isDemoAccountId(firebaseUser?.uid) ? (
+              <p style={styles.hint}>Demo accounts can join only the demo league, with its code.</p>
+            ) : (
+              <button type="button" style={styles.option} className="lift" onClick={() => goTo('create')}>
+                <IconPlus size={28} stroke={1.5} aria-hidden="true" color={color.courtGreen} />
+                <span style={styles.optionText}>
+                  <span style={styles.optionTitle}>Create a division</span>
+                  <span style={styles.optionBody}>
+                    For leaders starting a new league. You&apos;ll run its roster and seasons. To play in a league,
+                    join with a code instead.
+                  </span>
+                </span>
+              </button>
+            )}
             <div style={styles.footer}>
               <p style={styles.hint}>
                 Invited by email? Open the link in that email instead. Signed in with the wrong account?
@@ -286,6 +295,10 @@ export default function DivisionOnboardingPage(): React.JSX.Element {
             {backButton}
             <h1 ref={headingRef} tabIndex={-1} style={styles.title}>Join with an invite code</h1>
             <p style={styles.body}>Enter the code your division leader shared with you.</p>
+            <p style={styles.hint}>
+              If you already play in another division, this one becomes your active division. You can switch back from
+              your dashboard or profile.
+            </p>
             <div>
               <label htmlFor="invite-code" style={fieldLabelStyle}>Invite code</label>
               <input
