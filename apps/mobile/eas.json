@@ -87,6 +87,20 @@
         "track": "wear:internal",
         "releaseStatus": "draft"
       }
+    },
+    "play-production": {
+      "android": {
+        "applicationId": "com.companytennisleague.app",
+        "track": "production",
+        "releaseStatus": "completed"
+      }
+    },
+    "wear-play-production": {
+      "android": {
+        "applicationId": "com.companytennisleague.app",
+        "track": "wear:production",
+        "releaseStatus": "completed"
+      }
     }
   }
 }

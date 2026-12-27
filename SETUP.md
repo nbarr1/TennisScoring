@@ -306,7 +306,7 @@ Optional GitHub Actions variables:
 
 ### EAS Android workflow
 
-`.github/workflows/eas-build.yml` runs only on manual dispatch: choose `mobile` (preview APK), `production` (release AAB, default branch only), `wear`, or `wear-production` (default branch only). Merges and pull requests do not start a build. For `production` and `wear-production`, `scripts/stamp-android-version-code.mjs` sets the release `versionCode` from the workflow's run number before the build. It requires:
+`.github/workflows/eas-build.yml` runs in two ways. Publishing a GitHub release builds both release bundles and submits them to Google Play's production tracks (see "Automatic releases to Google Play"). A manual dispatch builds one target: `mobile` (preview APK), `production` (release AAB, default branch only), `wear`, or `wear-production` (default branch only). Merges and pull requests do not start a build. For `production` and `wear-production`, `scripts/stamp-android-version-code.mjs` sets the release `versionCode` from the workflow's run number before the build. It requires:
 
 - `EXPO_TOKEN`
 - The `NEXT_PUBLIC_FIREBASE_*` repository secrets, which the workflow maps to `EXPO_PUBLIC_FIREBASE_*` environment variables.
@@ -323,6 +323,19 @@ One-time setup:
 4. From `apps/mobile`, run `eas credentials --platform android`, choose the production profile, and upload the key under **Google Service Account → Upload a Google Service Account Key** for submissions. EAS stores the key; it isn't kept in this repository or in GitHub secrets.
 
 `releaseStatus: "draft"` is deliberate: Play rejects any other status while the app itself is still a draft. Once the app is out of draft you can change it to `completed` to release to internal testers on upload. A failed submission doesn't fail the build; resubmit the build from the Expo dashboard or with `eas submit --platform android --profile <profile> --id <build id>`.
+
+### Automatic releases to Google Play
+
+Publishing a GitHub release whose tag is on the default branch starts `eas-build.yml` with no dispatch. The workflow builds `production` and `wear-production` side by side and submits them with the `play-production` and `wear-play-production` submit profiles in `apps/mobile/eas.json`: the phone bundle goes to the `production` track and the watch bundle to `wear:production`, both with `releaseStatus: "completed"`, so Play reviews them and then releases them to every user.
+
+To cut a release:
+
+1. Bump the version markers on the default branch, including `expo.version` in `apps/mobile/app.json`.
+2. Create a GitHub release with a tag of `v` plus that version (for example, `v1.3.2`), targeting the default branch, and publish it.
+
+The workflow refuses to build, before using any EAS quota, when the release's commit isn't on the default branch or the tag doesn't match `expo.version`. Prereleases start nothing; use a dispatch with `submit` for a draft internal-testing release instead. The job ends when the builds finish, and EAS submits afterward, so a failed submission shows in the Expo dashboard, not as a failed run.
+
+The service account in step 3 of the one-time setup needs permission to release to production, not only to testing tracks. Play refuses a `completed` release while the app is still a draft, so release to production by hand in Play Console once before relying on this. To roll out to a share of users first, set `"releaseStatus": "inProgress"` and a `"rollout"` fraction such as `0.1` in the two submit profiles, and finish the rollout in Play Console.
 
 ### Debug APK workflow
 

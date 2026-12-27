@@ -1,6 +1,13 @@
 name: EAS Build (Android APKs)
 
-# No pull_request or push trigger: every build is a manual dispatch.
+# Two triggers, and neither is a push or a pull request.
+#
+# - Publishing a GitHub release (not a prerelease) whose tag is on the default
+#   branch builds both release bundles (production and wear-production) and
+#   submits them to Google Play's production tracks. The release is the
+#   release decision; the tag must match expo.version in apps/mobile/app.json.
+# - A manual dispatch builds one target and, with submit ticked, uploads a
+#   release bundle to Play as a draft internal-testing release.
 #
 # Every pull request touching the app used to start a roughly 70-minute EAS
 # preview build, which spent the account's monthly build quota and kept the
@@ -8,8 +15,11 @@ name: EAS Build (Android APKs)
 # touched the app started an unattended production build, which spent the same
 # quota with no release decision behind it. ci.yml's mobile_bundle and
 # mobile_native jobs already compile what an EAS build would reject, so a
-# build only needs to run when someone wants an installable artifact.
+# build only needs to run when someone wants an installable artifact or a
+# release.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       target:
@@ -31,21 +41,32 @@ on:
         default: false
         type: boolean
 
-# Never cancel a build that has started. GitHub keeps at most one pending run
-# per group, so a further dispatch of the same target while one is pending
-# replaces the pending one; dispatch again once the queue clears.
-concurrency:
-  group: eas-build-${{ inputs.target }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 jobs:
   build:
+    # Prereleases never reach the store; dispatch with submit for a draft
+    # internal-testing release instead.
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
+    strategy:
+      # The phone and watch builds run on EAS, which a cancelled job does not
+      # stop, so one failing never cancels the other.
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(github.event_name == 'release' && '["production","wear-production"]' || format('["{0}"]', inputs.target)) }}
+    # Never cancel a build that has started. GitHub keeps at most one pending
+    # run per group, so a further run of the same target while one is pending
+    # replaces the pending one; start it again once the queue clears.
+    concurrency:
+      group: eas-build-${{ matrix.target }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The release check needs the default branch's history.
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version-file: '.nvmrc'
@@ -58,15 +79,32 @@ jobs:
       - name: Select EAS profile
         id: profile
         env:
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           # Release builds come from the default branch only, read from the
           # event rather than hard-coded, so a rename cannot disable the gate.
           target="$TARGET"
-          if [ "$target" = "production" ] || [ "$target" = "wear-production" ]; then
-            if [ "$REF" != "$DEFAULT_REF" ]; then
+          if [ "$EVENT" = "release" ]; then
+            # A release tag can point anywhere, so check that its commit is on
+            # the default branch rather than comparing refs.
+            git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+            if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo "::error::Release $RELEASE_TAG is not on $DEFAULT_BRANCH; nothing was built."
+              exit 1
+            fi
+            # The tag names the version Play shows (versionName), so it must
+            # be the one the app ships: v1.3.1 needs expo.version 1.3.1.
+            app_version="$(node -p "require('./apps/mobile/app.json').expo.version")"
+            if [ "${RELEASE_TAG#v}" != "$app_version" ]; then
+              echo "::error::Release tag $RELEASE_TAG does not match expo.version $app_version in apps/mobile/app.json."
+              exit 1
+            fi
+          elif [ "$target" = "production" ] || [ "$target" = "wear-production" ]; then
+            if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
               echo "::error::$target builds run only from the default branch, not $REF."
               exit 1
             fi
@@ -102,14 +140,19 @@ jobs:
         # Run with --stacktrace option to get the stack trace.
         # Run with --info or --debug option to get more log output.
         # Run with --scan to get full insights.
-      # --auto-submit uses the submit profile named after the build profile in
-      # eas.json. Preview profiles have none and are never submitted. The
-      # Google service account key lives in EAS (eas credentials), not here; a
-      # build that succeeds with a failed submission still appears in the Expo
-      # dashboard and can be submitted again with `eas submit`.
+      # A dispatch with submit uses --auto-submit, which picks the submit
+      # profile named after the build profile in eas.json: a draft
+      # internal-testing release. A published release uses the play-production
+      # and wear-play-production submit profiles: a completed release on the
+      # production tracks. Preview profiles have no submit profile and are
+      # never submitted. The Google service account key lives in EAS (eas
+      # credentials), not here. EAS submits after the build finishes, so a
+      # failed submission does not fail this job: check the Expo dashboard, and
+      # resubmit the build there or with `eas submit`.
       - working-directory: apps/mobile
         env:
           PROFILE: ${{ steps.profile.outputs.name }}
+          EVENT: ${{ github.event_name }}
           SUBMIT: ${{ inputs.submit }}
           EXPO_PUBLIC_FIREBASE_API_KEY: ${{ secrets.NEXT_PUBLIC_FIREBASE_API_KEY }}
           EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ secrets.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN }}
@@ -119,7 +162,13 @@ jobs:
           EXPO_PUBLIC_FIREBASE_APP_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_APP_ID }}
         run: |
           args=(--platform android --profile "$PROFILE" --non-interactive)
-          if [ "$SUBMIT" = "true" ]; then
+          if [ "$EVENT" = "release" ]; then
+            if [ "$PROFILE" = "production" ]; then
+              args+=(--auto-submit-with-profile play-production)
+            else
+              args+=(--auto-submit-with-profile wear-play-production)
+            fi
+          elif [ "$SUBMIT" = "true" ]; then
             if [ "$PROFILE" != "production" ] && [ "$PROFILE" != "wear-production" ]; then
               echo "::error::submit is only for the production and wear-production targets, not $PROFILE."
               exit 1
@@ -128,12 +177,15 @@ jobs:
           fi
           eas build "${args[@]}"
       - name: Build summary
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || 'none' }}
         run: |
           {
             echo "## EAS Build Metadata"
             echo "- Commit: $GITHUB_SHA"
             echo "- Profile: ${{ steps.profile.outputs.name }}"
-            echo "- Submitted to Google Play: ${{ inputs.submit && 'requested (draft)' || 'no' }}"
+            echo "- Submitted to Google Play: ${{ github.event_name == 'release' && 'requested (production track)' || (inputs.submit && 'requested (draft internal testing)' || 'no') }}"
+            echo "- Release: $RELEASE_TAG"
             echo "- Android versionCode: $(node -p "require('./apps/mobile/app.json').expo.android.versionCode")"
             echo "- Event: $GITHUB_EVENT_NAME"
             echo ""
