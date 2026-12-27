@@ -36,17 +36,22 @@ export function useMatch(matchId: string | null) {
 
   useEffect(() => {
     if (!matchId) {
+      setMatch(null);
+      setError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setError(null);
     const unsub = onSnapshot(
       matchDoc(matchId),
       (snap) => {
         setMatch(snap.exists() ? (snap.data() as Match) : null);
+        setError(null);
         setLoading(false);
       },
       (err) => {
+        setMatch(null);
         setError(err);
         setLoading(false);
       },
@@ -618,25 +623,40 @@ export async function repairAllDivisionRankings(
 export function useLiveMatches(divisionId: string | null) {
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
     if (!divisionId) {
+      setMatches([]);
+      setError(null);
       setLoading(false);
       return;
     }
-    const unsub = onSnapshot(liveMatchesQuery(divisionId), (snap) => {
-      setMatches(
-        snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Match, 'id'>),
-        })),
-      );
-      setLoading(false);
-    });
+    setLoading(true);
+    setError(null);
+    const unsub = onSnapshot(
+      liveMatchesQuery(divisionId),
+      (snap) => {
+        setMatches(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Match, 'id'>),
+          })),
+        );
+        setError(null);
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Failed to load live matches:', err);
+        setMatches([]);
+        setError(err);
+        setLoading(false);
+      },
+    );
     return unsub;
   }, [divisionId]);
 
-  return { matches, loading };
+  return { matches, loading, error };
 }
 
 /**

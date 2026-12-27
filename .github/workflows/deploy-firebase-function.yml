@@ -150,6 +150,7 @@ jobs:
           token="$(gcloud secrets versions access latest \
             --secret GITHUB_TOKEN \
             --project "$FIREBASE_PROJECT_ID" | tr -d '[:space:]')"
+          echo "::add-mask::$token"
           case "$token" in
             github_pat_*) echo "GITHUB_TOKEN is a fine-grained personal access token." ;;
             ghp_*) echo "GITHUB_TOKEN is a classic personal access token." ;;
@@ -336,7 +337,7 @@ jobs:
           # onPlayoffMatchUpdate retries on purpose: a slot that already recorded its winner
           # ignores a repeat. With --only, --force cannot delete anything outside the list,
           # and the previous step checked every listed name exists in the bundle.
-          npx firebase-tools deploy \
+          npx --yes firebase-tools@15.33.0 deploy \
             --only "functions:${DEPLOY_FUNCTIONS//,/\,functions:}" \
             --project "$FIREBASE_PROJECT_ID" \
             --force

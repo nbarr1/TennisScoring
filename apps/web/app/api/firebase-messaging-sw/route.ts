@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 
-const FIREBASE_SERVICE_WORKER_SDK_VERSION = '10.14.1';
+const FIREBASE_SERVICE_WORKER_SDK_VERSION = '12.18.0';
 
 export function GET() {
   const config = JSON.stringify({
@@ -24,8 +24,8 @@ messaging.onBackgroundMessage(function(payload) {
   const body = payload.notification && payload.notification.body ? payload.notification.body : '';
   self.registration.showNotification(title, {
     body: body,
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
+    icon: '/favicon.svg',
+    badge: '/favicon.svg',
     data: payload.data || {},
   });
 });
@@ -35,8 +35,8 @@ self.addEventListener('notificationclick', function(event) {
   var data = event.notification.data || {};
   var path = '/dashboard';
   var matchTypes = ['report_submitted', 'report_disputed', 'report_auto_confirmed', 'appeal_requested', 'appeal_decided', 'match_accepted', 'match_proposed', 'match_reminder', 'playoff_match_ready', 'playoff_completed'];
-  if (data.matchId && matchTypes.indexOf(data.type) !== -1) {
-    path = '/matches/' + data.matchId;
+  if (typeof data.matchId === 'string' && data.matchId && matchTypes.indexOf(data.type) !== -1) {
+    path = '/matches/' + encodeURIComponent(data.matchId);
   } else if (data.type === 'message') {
     path = '/messages';
   } else if (data.type === 'match_proposal_cancelled') {

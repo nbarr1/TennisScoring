@@ -1659,3 +1659,140 @@ describe('profile contact sharing', () => {
     assert.equal(profile.contactPhone, undefined);
   });
 });
+
+describe('audit regression guards', () => {
+  it('refuses to let a demo account delete itself', async () => {
+    await assert.rejects(
+      functions.deleteAccount.run({
+        auth: { uid: 'demo-player', token: { email: 'demo@example.com', email_verified: true, demo: true } },
+        data: {},
+        rawRequest: {},
+      }),
+      { code: 'permission-denied' },
+    );
+  });
+
+  it('transitions a scheduled match to in_progress on the first scored point', async () => {
+    await seedPlayers(['p1', 'p2']);
+    await db.collection('matches').doc('sched').set({
+      ...match('p1', 'p2', { status: 'scheduled' }),
+      liveScore: {
+        sets: [{ setNumber: 0, player1Games: 0, player2Games: 0 }],
+        currentSet: 0,
+        currentGame: { player1: '0', player2: '0' },
+        isTiebreak: false,
+        server: 'player1',
+        serviceSide: 'deuce',
+        player1SetsWon: 0,
+        player2SetsWon: 0,
+      },
+      stats: { player1: {}, player2: {} },
+    });
+    await functions.scoreMatchPoint.run({
+      auth: { uid: 'p1', token: { email: 'p1@example.com', email_verified: true } },
+      data: { matchId: 'sched', scorer: 'player1', pointId: 'pt-1' },
+      rawRequest: {},
+    });
+    const updated = (await db.collection('matches').doc('sched').get()).data();
+    assert.equal(updated.status, 'in_progress');
+    assert.equal(typeof updated.startedAt, 'number');
+    assert.equal(typeof updated.currentSetStartedAt, 'number');
+  });
+
+  it('denies a non-admin leader resolving a DM report with an outsider participant', async () => {
+    await seedPlayers(['p1', 'leader']);
+    await db.collection('users').doc('outsider').set({
+      id: 'outsider',
+      displayName: 'Outsider',
+      email: 'outsider@example.com',
+      role: 'player',
+      divisionId: 'divOther',
+    });
+    await db.collection('divisions').doc(DIVISION).set({
+      name: 'A',
+      leaderIds: ['leader'],
+      playerIds: ['p1', 'leader'],
+    });
+    await db.collection('channels').doc('dm-mixed').set({
+      type: 'direct',
+      participantIds: ['p1', 'outsider'],
+    });
+    await db.collection('channels').doc('dm-mixed').collection('messages').doc('m1').set({
+      content: 'private text',
+      senderId: 'outsider',
+      senderName: 'Outsider',
+      createdAt: 1,
+    });
+    await db.collection('messageReports').doc('rep1').set({
+      channelId: 'dm-mixed',
+      messageId: 'm1',
+      messageContent: 'private text',
+      messageSenderId: 'outsider',
+      messageSenderName: 'Outsider',
+      reportedBy: 'p1',
+      reason: 'harassment',
+      status: 'pending',
+      divisionId: DIVISION,
+      createdAt: 1,
+    });
+    await assert.rejects(
+      functions.resolveMessageReport.run({
+        auth: { uid: 'leader', token: { email: 'leader@example.com', email_verified: true } },
+        data: { reportId: 'rep1', action: 'remove' },
+        rawRequest: {},
+      }),
+      { code: 'permission-denied' },
+    );
+    assert.equal((await db.collection('channels').doc('dm-mixed').collection('messages').doc('m1').get()).exists, true);
+  });
+
+  it('filters unknown feedback labels and cleans up orphan records when GitHub fails', async () => {
+    const originalFetch = globalThis.fetch;
+    let postedLabels = [];
+    let failCreate = false;
+    globalThis.fetch = async (url, init = {}) => {
+      if (init.method === 'POST') {
+        postedLabels = JSON.parse(init.body).labels;
+        if (failCreate) {
+          return new Response(JSON.stringify({ message: 'boom' }), { status: 500 });
+        }
+        return new Response(JSON.stringify({ number: 7, html_url: 'https://github.com/o/r/issues/7' }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ private: true }), { status: 200 });
+    };
+    const prevOwner = process.env.GITHUB_OWNER;
+    const prevRepo = process.env.GITHUB_REPO;
+    const prevToken = process.env.GITHUB_TOKEN;
+    const prevLabels = process.env.GITHUB_FEEDBACK_LABELS;
+    process.env.GITHUB_OWNER = 'o';
+    process.env.GITHUB_REPO = 'r';
+    process.env.GITHUB_TOKEN = 'test-token';
+    process.env.GITHUB_FEEDBACK_LABELS = 'feedback';
+    try {
+      await functions.submitFeedback.run({
+        auth: { uid: 'p1', token: { email: 'p1@example.com', email_verified: true } },
+        data: { title: 'Bug', body: 'Broken', labels: ['bug', 'priority:critical', 'arbitrary-spam'] },
+        rawRequest: {},
+      });
+      assert.deepEqual(postedLabels, ['feedback', 'bug']);
+
+      const beforeCount = (await db.collection('feedback').get()).size;
+      failCreate = true;
+      await assert.rejects(
+        functions.submitFeedback.run({
+          auth: { uid: 'p1', token: { email: 'p1@example.com', email_verified: true } },
+          data: { title: 'Bug 2', body: 'Broken 2', labels: ['bug'] },
+          rawRequest: {},
+        }),
+        { code: 'internal' },
+      );
+      assert.equal((await db.collection('feedback').get()).size, beforeCount);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevOwner === undefined) delete process.env.GITHUB_OWNER; else process.env.GITHUB_OWNER = prevOwner;
+      if (prevRepo === undefined) delete process.env.GITHUB_REPO; else process.env.GITHUB_REPO = prevRepo;
+      if (prevToken === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prevToken;
+      if (prevLabels === undefined) delete process.env.GITHUB_FEEDBACK_LABELS; else process.env.GITHUB_FEEDBACK_LABELS = prevLabels;
+    }
+  });
+});

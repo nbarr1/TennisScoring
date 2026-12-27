@@ -588,9 +588,15 @@ export const scoreMatchPoint = functions.https.onCall(async (request) => {
     const nextScore = result.setCompleted
       ? stampSetTiming(match, result.nextScore, now)
       : result.nextScore;
+    const isStartingMatch = match.status === 'scheduled';
     const updates: Partial<Match> = {
       liveScore: nextScore,
       stats: nextStats,
+      ...(isStartingMatch && {
+        status: 'in_progress' as const,
+        startedAt: match.startedAt ?? now,
+        currentSetStartedAt: match.currentSetStartedAt ?? now,
+      }),
       undoSnapshot: {
         liveScore: match.liveScore,
         status: match.status,

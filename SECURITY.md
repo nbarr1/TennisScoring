@@ -8,12 +8,12 @@ Security fixes go into the default branch (`Main`) and ship in the next release.
 
 | Version | Supported |
 | ------- | --------- |
-| 1.2.x   | Yes       |
-| < 1.2   | No        |
+| 1.3.x   | Yes       |
+| < 1.3   | No        |
 
 ## Reporting a vulnerability
 
-Don't open a public issue, pull request, or discussion for a security problem, and don't use the in-app feedback form, because feedback is filed as a public GitHub issue.
+Don't open a public issue, pull request, or discussion for a security problem, and don't use the in-app feedback form (it files issues in a private tracking repository meant for general product feedback, not vulnerability coordination).
 
 To report a vulnerability, use GitHub's private vulnerability reporting:
 

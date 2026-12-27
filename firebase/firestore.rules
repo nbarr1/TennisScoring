@@ -405,7 +405,8 @@ service cloud.firestore {
 
     function isPostponeUpdate(existing, incoming, changed) {
       return existing.status == 'scheduled' && incoming.status == 'scheduled' &&
-        changed.hasOnly(['scheduledAt']);
+        changed.hasOnly(['scheduledAt']) &&
+        incoming.scheduledAt is number;
     }
 
     function isAcceptProposalUpdate(existing, incoming, changed) {
@@ -416,7 +417,11 @@ service cloud.firestore {
 
     function isStartMatchUpdate(existing, incoming, changed) {
       return existing.status == 'scheduled' && incoming.status == 'in_progress' &&
-        changed.hasOnly(['status', 'startedAt', 'currentSetStartedAt', 'advancedStatsEnabled', 'liveScore']);
+        changed.hasOnly(['status', 'startedAt', 'currentSetStartedAt', 'advancedStatsEnabled', 'liveScore']) &&
+        incoming.startedAt is number &&
+        incoming.currentSetStartedAt is number &&
+        incoming.advancedStatsEnabled is bool &&
+        incoming.liveScore is map;
     }
 
     // Undo restores the snapshot scoreMatchPoint wrote before the last point,
@@ -498,6 +503,8 @@ service cloud.firestore {
       let toCompleted = incoming.status == 'completed' && existing.status == 'pending_report';
       return isGuestMatch && toCompleted &&
         changed.hasOnly(['status', 'completedAt', 'reportSubmission']) &&
+        incoming.completedAt is number &&
+        (!('winner' in incoming) || incoming.winner in ['player1', 'player2']) &&
         incoming.reportSubmission.keys().hasOnly(['submittedBy', 'submittedAt', 'status', 'confirmedBy', 'confirmedAt']) &&
         incoming.reportSubmission.submittedBy == request.auth.uid &&
         incoming.reportSubmission.submittedAt is number &&
@@ -560,6 +567,8 @@ service cloud.firestore {
       return existing.status == 'pending_report' &&
         !isReportWindowClosed(existing) &&
         incoming.status == 'pending_report' &&
+        incoming.liveScore is map &&
+        incoming.winner in ['player1', 'player2'] &&
         !('reportSubmission' in incoming) &&
         !('undoSnapshot' in incoming) &&
         !('reportUrl' in incoming) &&
@@ -836,15 +845,42 @@ service cloud.firestore {
         ];
       }
 
+      function isUserInDivision(divisionId, userId) {
+        return userId is string && userId.size() > 0 && (
+          isUserInDivisionRoster(divisionId, userId) ||
+          getUserDataById(userId).get('divisionId', null) == divisionId
+        );
+      }
+
+      // A division chat report must use the chat's own divisionId. A direct
+      // conversation carries no divisionId, so the reporter may only route it
+      // to a division that the other DM participant also belongs to — preventing
+      // a reporter from exposing a DM to leaders of an unrelated division.
+      function validReportDivision(channel, divisionId) {
+        let channelDivisionId = channel.get('divisionId', null);
+        return channelDivisionId != null
+          ? channelDivisionId == divisionId
+          : (
+            channel.get('type', '') == 'direct' &&
+            channel.participantIds is list &&
+            channel.participantIds.size() == 2 &&
+            (
+              (channel.participantIds[0] == request.auth.uid && isUserInDivision(divisionId, channel.participantIds[1])) ||
+              (channel.participantIds[1] == request.auth.uid && isUserInDivision(divisionId, channel.participantIds[0]))
+            )
+          );
+      }
+
       function validReportedMessage() {
         let channel = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)).data;
         let message = get(/databases/$(database)/documents/channels/$(request.resource.data.channelId)/messages/$(request.resource.data.messageId)).data;
-        // The report's division is the chat's own; a direct conversation has none, so it
-        // is the reporter's. Either way the reporter belongs to it, active there or not.
+        // The report's division is the chat's own; for a direct conversation it
+        // must be a division both participants belong to. Either way the reporter
+        // belongs to it, active there or not.
         return isChannelParticipant(channel) &&
           (isDivisionAffiliated(request.resource.data.divisionId) ||
             isDivisionRosterMember(request.resource.data.divisionId)) &&
-          (channel.get('divisionId', request.resource.data.divisionId) == request.resource.data.divisionId) &&
+          validReportDivision(channel, request.resource.data.divisionId) &&
           request.resource.data.messageContent == message.content &&
           request.resource.data.messageSenderId == message.senderId &&
           request.resource.data.messageSenderName == message.senderName;

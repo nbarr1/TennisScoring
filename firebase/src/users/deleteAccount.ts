@@ -1,10 +1,31 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions/v2';
+import { assertNotDemoAccount } from '../auth/demoAccount';
 
 if (!getApps().length) initializeApp();
+
+const MAX_BATCH_WRITES = 450;
+
+/**
+ * Commits an arbitrary list of Firestore write callbacks in chunks that stay
+ * safely under Firestore's 500-operation batch limit.
+ */
+async function commitChunked(
+  db: FirebaseFirestore.Firestore,
+  writes: Array<(batch: FirebaseFirestore.WriteBatch) => void>,
+): Promise<void> {
+  for (let i = 0; i < writes.length; i += MAX_BATCH_WRITES) {
+    const batch = db.batch();
+    for (const write of writes.slice(i, i + MAX_BATCH_WRITES)) {
+      write(batch);
+    }
+    await batch.commit();
+  }
+}
 
 /**
  * HTTPS callable: the signed-in user permanently deletes their own account.
@@ -22,6 +43,7 @@ export const deleteAccount = onCall(async (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Must be signed in');
   }
+  assertNotDemoAccount(request.auth, 'delete demo accounts');
 
   const uid = request.auth.uid;
   const db = getFirestore();
@@ -42,38 +64,42 @@ export const deleteAccount = onCall(async (request) => {
   const divisionId = typeof user?.divisionId === 'string' ? user.divisionId : undefined;
   const now = Date.now();
 
-  const batch = db.batch();
+  const writes: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
 
-  batch.set(
-    db.collection('users').doc(uid),
-    {
-      displayName: 'Deleted User',
-      email: `deleted-${uid}@deleted.tennisleague.app`,
-      phone: FieldValue.delete(),
-      avatarUrl: FieldValue.delete(),
-      contactPreferences: { allowEmail: false, allowSMS: false, allowInApp: false },
-      availability: FieldValue.delete(),
-      fcmTokens: [],
-      blockedUserIds: FieldValue.delete(),
-      divisionId: FieldValue.delete(),
-      isRegistered: false,
-      accountDeleted: true,
-      deletedAt: now,
-      updatedAt: now,
-    },
-    { merge: true },
+  writes.push((batch) =>
+    batch.set(
+      db.collection('users').doc(uid),
+      {
+        displayName: 'Deleted User',
+        email: `deleted-${uid}@deleted.tennisleague.app`,
+        phone: FieldValue.delete(),
+        avatarUrl: FieldValue.delete(),
+        contactPreferences: { allowEmail: false, allowSMS: false, allowInApp: false },
+        availability: FieldValue.delete(),
+        fcmTokens: [],
+        blockedUserIds: FieldValue.delete(),
+        divisionId: FieldValue.delete(),
+        isRegistered: false,
+        accountDeleted: true,
+        deletedAt: now,
+        updatedAt: now,
+      },
+      { merge: true },
+    ),
   );
 
-  batch.set(
-    db.collection('profiles').doc(uid),
-    {
-      displayName: 'Deleted User',
-      avatarUrl: FieldValue.delete(),
-      contactEmail: FieldValue.delete(),
-      contactPhone: FieldValue.delete(),
-      updatedAt: now,
-    },
-    { merge: true },
+  writes.push((batch) =>
+    batch.set(
+      db.collection('profiles').doc(uid),
+      {
+        displayName: 'Deleted User',
+        avatarUrl: FieldValue.delete(),
+        contactEmail: FieldValue.delete(),
+        contactPhone: FieldValue.delete(),
+        updatedAt: now,
+      },
+      { merge: true },
+    ),
   );
 
   // Detach from every division the account is rostered in, not only the
@@ -88,16 +114,20 @@ export const deleteAccount = onCall(async (request) => {
     ...(divisionId ? [divisionId] : []),
   ]);
   for (const id of divisionIds) {
-    batch.update(db.collection('divisions').doc(id), {
-      playerIds: FieldValue.arrayRemove(uid),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    writes.push((batch) =>
+      batch.update(db.collection('divisions').doc(id), {
+        playerIds: FieldValue.arrayRemove(uid),
+        updatedAt: FieldValue.serverTimestamp(),
+      }),
+    );
   }
   // Division group chats only. Direct conversations are left intact so the
   // other participant keeps their history.
   channels.docs
     .filter((doc) => doc.data().type === 'division')
-    .forEach((doc) => batch.update(doc.ref, { participantIds: FieldValue.arrayRemove(uid) }));
+    .forEach((doc) =>
+      writes.push((batch) => batch.update(doc.ref, { participantIds: FieldValue.arrayRemove(uid) })),
+    );
 
   // Every membership the account ever held, removed ones included, so the email and phone
   // copies older writes left on them are scrubbed too. Divisions the account has already
@@ -105,17 +135,19 @@ export const deleteAccount = onCall(async (request) => {
   const memberships = await findAccountMemberships(db, uid, divisionIds);
   memberships.forEach((doc) => {
     const status = doc.data().status;
-    batch.set(
-      doc.ref,
-      {
-        ...(status === 'active' || status === 'waitlisted'
-          ? { status: 'removed', removedAt: FieldValue.serverTimestamp() }
-          : {}),
-        emailSnapshot: FieldValue.delete(),
-        phoneSnapshot: FieldValue.delete(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true },
+    writes.push((batch) =>
+      batch.set(
+        doc.ref,
+        {
+          ...(status === 'active' || status === 'waitlisted'
+            ? { status: 'removed', removedAt: FieldValue.serverTimestamp() }
+            : {}),
+          emailSnapshot: FieldValue.delete(),
+          phoneSnapshot: FieldValue.delete(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
     );
   });
   const contactDivisionIds = new Set([
@@ -123,10 +155,23 @@ export const deleteAccount = onCall(async (request) => {
     ...memberships.map((doc) => doc.ref.parent.parent?.id).filter((id): id is string => !!id),
   ]);
   contactDivisionIds.forEach((id) =>
-    batch.delete(db.collection('divisions').doc(id).collection('memberContacts').doc(uid)),
+    writes.push((batch) =>
+      batch.delete(db.collection('divisions').doc(id).collection('memberContacts').doc(uid)),
+    ),
   );
 
-  await batch.commit();
+  await commitChunked(db, writes);
+
+  // Best-effort removal of uploaded avatar images so PII doesn't linger in Storage.
+  try {
+    await getStorage().bucket().deleteFiles({ prefix: `avatars/${uid}/` });
+  } catch (error) {
+    logger.warn('deleteAccount: failed to delete avatar files from Storage', {
+      uid,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   await getAuth().deleteUser(uid);
 
   return { success: true };

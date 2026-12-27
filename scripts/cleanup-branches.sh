@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+DEFAULT_BRANCH="${DEFAULT_BRANCH:-Main}"
 DELETE=false
 REMOTE=false
 
@@ -15,7 +15,7 @@ By default this is a dry run and only prints candidate branches.
 Options:
   --delete                  Delete merged local branches (safe delete: git branch -d)
   --remote                  Also prune remote-tracking references (git fetch --all --prune)
-  --default-branch <name>   Default branch to compare against (default: main or \$DEFAULT_BRANCH)
+  --default-branch <name>   Default branch to compare against (default: Main or \$DEFAULT_BRANCH)
   -h, --help                Show this help message
 USAGE
 }

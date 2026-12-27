@@ -95,8 +95,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // robots.txt and sitemap.xml must stay public: they are crawler entry points,
-  // and gating them behind auth makes every crawler follow a 307 to /login instead
-  // of reading them. Any future public-facing route belongs in this list too.
-  matcher: ['/((?!login|invite/|privacy|delete-account|robots\\.txt|sitemap\\.xml|api/health|api/readiness|api/functions/|api/auth/logout|auth/|_next|favicon.ico|.*\\.(?:svg|png|jpg|ico)).*)'],
+  // robots.txt, sitemap.xml, and firebase-messaging-sw.js must stay public:
+  // crawlers and browser service worker updates hit them without a session
+  // cookie. Any future public-facing route belongs in this list too.
+  matcher: ['/((?!(?:login|privacy|delete-account)(?:/|$)|invite/|robots\\.txt$|sitemap\\.xml$|firebase-messaging-sw\\.js$|api/firebase-messaging-sw(?:/|$)|api/health(?:/|$)|api/readiness(?:/|$)|api/auth/logout(?:/|$)|auth/|_next/|favicon\\.ico$|.*\\.(?:svg|png|jpg|ico)$).*)'],
 };
