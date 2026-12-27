@@ -55,8 +55,8 @@ async function createAndStoreReport(matchId: string, match: Match) {
     resolveSideName('player1', 'Player 1'),
     resolveSideName('player2', 'Guest'),
   ]);
-  const p1Stats = { ...EMPTY_STATS, ...match.stats.player1 };
-  const p2Stats = { ...EMPTY_STATS, ...match.stats.player2 };
+  const p1Stats = { ...EMPTY_STATS, ...match.stats?.player1 };
+  const p2Stats = { ...EMPTY_STATS, ...match.stats?.player2 };
   const pct = (won: number, total: number) => (total > 0 ? `${Math.round((won / total) * 100)}%` : '—');
   const duration = (ms?: number) => {
     if (ms === undefined) return '—';
@@ -70,13 +70,21 @@ async function createAndStoreReport(matchId: string, match: Match) {
   };
 
   const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([595, 842]); // A4
+  let page = pdfDoc.addPage([595, 842]); // A4
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const { height } = page.getSize();
   const encodable = new Set(font.getCharacterSet());
 
   let y = height - 60;
+  const ensureSpace = (needed = 24) => {
+    if (y - needed < 60) {
+      page = pdfDoc.addPage([595, 842]);
+      y = height - 60;
+    }
+  };
+  const clip = (text: string, maxLen: number) =>
+    text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
 
   const draw = (
     text: string,
@@ -101,11 +109,13 @@ async function createAndStoreReport(matchId: string, match: Match) {
   y -= 30;
 
   // Players
-  const winnerName = match.winner === 'player1' ? p1Name : p2Name;
-  const loserName = match.winner === 'player1' ? p2Name : p1Name;
-  draw(`Winner: ${winnerName}`, 60, 14, true);
+  const winnerName =
+    match.winner === 'player1' ? p1Name : match.winner === 'player2' ? p2Name : '—';
+  const loserName =
+    match.winner === 'player1' ? p2Name : match.winner === 'player2' ? p1Name : '—';
+  draw(`Winner: ${clip(winnerName, 60)}`, 60, 14, true);
   y -= 20;
-  draw(`Opponent: ${loserName}`, 60, 14);
+  draw(`Opponent: ${clip(loserName, 60)}`, 60, 14);
   y -= 30;
 
   // Score
@@ -120,6 +130,7 @@ async function createAndStoreReport(matchId: string, match: Match) {
   for (const [index, set] of match.liveScore.sets
     .filter((s) => s.winner)
     .entries()) {
+    ensureSpace(18);
     let setStr = `  Set ${index + 1}: ${set.player1Games}–${set.player2Games}`;
     if (set.matchTiebreak && set.tiebreak) {
       setStr = `  Set ${index + 1}: match tiebreak ${set.tiebreak.player1Points}–${set.tiebreak.player2Points}`;
@@ -131,7 +142,7 @@ async function createAndStoreReport(matchId: string, match: Match) {
       setStr += ` (${loserPts})`;
     }
     draw(
-      setStr + `  — ${set.winner === 'player1' ? p1Name : p2Name} won`,
+      setStr + `  — ${clip(set.winner === 'player1' ? p1Name : p2Name, 36)} won`,
       60,
       11,
     );
@@ -140,10 +151,11 @@ async function createAndStoreReport(matchId: string, match: Match) {
   y -= 14;
 
   // Stats
+  ensureSpace(40);
   draw('Match Statistics', 60, 13, true);
   y -= 18;
   const statRows: [string, string, string][] = [
-    ['', p1Name, p2Name],
+    ['', clip(p1Name, 18), clip(p2Name, 18)],
     [
       'Receiving Pts Won',
       pct(p1Stats.receivingPointsWon, p1Stats.receivingPointsTotal),
@@ -164,6 +176,7 @@ async function createAndStoreReport(matchId: string, match: Match) {
       : []),
   ];
   for (const [label, v1, v2] of statRows) {
+    ensureSpace(18);
     const isBold = label === '';
     draw(label, 60, 11, isBold);
     draw(v1, 300, 11, isBold);
@@ -172,12 +185,15 @@ async function createAndStoreReport(matchId: string, match: Match) {
   }
 
   y -= 10;
+  ensureSpace(34);
   draw('Elapsed Time', 60, 13, true);
   y -= 18;
   for (const set of match.liveScore.sets.filter((s) => s.winner)) {
+    ensureSpace(18);
     draw(`Set ${set.setNumber + 1}: ${duration(set.durationMs)}`, 60, 11);
     y -= 16;
   }
+  ensureSpace(18);
   draw(`Match: ${duration(match.matchDurationMs)}`, 60, 11, true);
 
   // Footer

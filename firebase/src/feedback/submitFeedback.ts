@@ -115,6 +115,22 @@ function getConfiguredValue(param: ReturnType<typeof defineString>, name: string
   return value;
 }
 
+const ALLOWED_FEEDBACK_LABELS = new Set([
+  'bug',
+  'feature',
+  'feature-request',
+  'match-scoring',
+  'account',
+  'accessibility',
+  'general',
+  'other',
+  'web',
+  'mobile',
+  'ios',
+  'android',
+  'feedback',
+]);
+
 function normalizeLabels(labels: unknown): string[] {
   const configuredLabels = githubFeedbackLabels
     .value()
@@ -123,7 +139,10 @@ function normalizeLabels(labels: unknown): string[] {
     .filter(Boolean);
 
   const requestedLabels = Array.isArray(labels)
-    ? labels.filter((label): label is string => typeof label === 'string')
+    ? labels
+        .filter((label): label is string => typeof label === 'string')
+        .map((label) => label.trim().toLowerCase())
+        .filter((label) => ALLOWED_FEEDBACK_LABELS.has(label))
     : [];
 
   return Array.from(
@@ -193,6 +212,8 @@ function buildIssueBody(body: string, metadata: unknown, feedbackId: string): st
   return `${truncate(body, MAX_BODY_LENGTH)}\n\n${formatMetadata(metadata, feedbackId)}`;
 }
 
+const GITHUB_FETCH_TIMEOUT_MS = 15_000;
+
 /**
  * Feedback goes to GitHub as an issue, and a player's note can carry anything
  * they type. A public repository would publish it, so the function refuses to
@@ -208,6 +229,7 @@ async function assertPrivateRepository(apiBaseUrl: string, owner: string, repo: 
         'User-Agent': 'tennis-scoring-firebase-functions',
         'X-GitHub-Api-Version': '2022-11-28',
       },
+      signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
     },
   );
   const repository = (await response.json().catch(() => ({}))) as { private?: unknown };
@@ -272,27 +294,38 @@ export const submitFeedback = onCall(callableOptions, async (request): Promise<S
     createdAt: FieldValue.serverTimestamp(),
   });
 
-  const response = await fetch(
-    `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
-    {
-      method: 'POST',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'tennis-scoring-firebase-functions',
-        'X-GitHub-Api-Version': '2022-11-28',
+  let response: Response;
+  try {
+    response = await fetch(
+      `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'tennis-scoring-firebase-functions',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify({
+          title,
+          body: buildIssueBody(body, data.metadata, feedbackRef.id),
+          labels: normalizeLabels(data.labels),
+        }),
+        signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
       },
-      body: JSON.stringify({
-        title,
-        body: buildIssueBody(body, data.metadata, feedbackRef.id),
-        labels: normalizeLabels(data.labels),
-      }),
-    },
-  );
+    );
+  } catch (error) {
+    await feedbackRef.delete().catch(() => {});
+    logger.error('GitHub issue creation request failed', {
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    throw new HttpsError('unavailable', 'Could not submit feedback right now. Please try again later.');
+  }
 
   const responseBody = (await response.json().catch(() => ({}))) as GitHubIssueResponse;
   if (!response.ok) {
+    await feedbackRef.delete().catch(() => {});
     logger.error('GitHub issue creation failed', {
       status: response.status,
       message: responseBody.message,
@@ -301,6 +334,7 @@ export const submitFeedback = onCall(callableOptions, async (request): Promise<S
   }
 
   if (typeof responseBody.number !== 'number' || typeof responseBody.html_url !== 'string') {
+    await feedbackRef.delete().catch(() => {});
     logger.error('GitHub issue creation returned an unexpected payload', responseBody);
     throw new HttpsError('internal', 'Feedback was submitted but GitHub returned an unexpected response.');
   }

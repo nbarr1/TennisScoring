@@ -149,6 +149,9 @@ export const sendInvite = onCall(async (request) => {
   if (!safeEmail || !safeName) {
     throw new HttpsError('invalid-argument', 'Name and email are required.');
   }
+  if (safeEmail.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+    throw new HttpsError('invalid-argument', 'Enter a valid email address.');
+  }
 
   const db = getFirestore();
   const inviterId = request.auth.uid;
@@ -220,7 +223,7 @@ export const getInvitePreview = onCall(async (request) => {
   const db = getFirestore();
   await assertRateLimit(
     db,
-    ['getInvitePreview', requestClientKey(request), safeToken],
+    ['getInvitePreview', requestClientKey(request)],
     10,
     60 * 1000,
   );
@@ -271,7 +274,7 @@ export const acceptInvite = onCall(async (request) => {
   const db = getFirestore();
   await assertRateLimit(
     db,
-    ['acceptInvite', requestClientKey(request), safeToken],
+    ['acceptInvite', requestClientKey(request)],
     5,
     60 * 1000,
   );
@@ -309,8 +312,15 @@ export const acceptInvite = onCall(async (request) => {
       );
     }
     const inviteDivisionId = inviteData.divisionId as string | undefined;
+    const divisionRef = inviteDivisionId ? db.collection('divisions').doc(inviteDivisionId) : null;
 
-    const userSnap = await tx.get(userRef);
+    const [userSnap, divisionSnap] = await Promise.all([
+      tx.get(userRef),
+      divisionRef ? tx.get(divisionRef) : Promise.resolve(null),
+    ]);
+    if (divisionRef && !divisionSnap?.exists) {
+      throw new HttpsError('failed-precondition', 'The division for this invite no longer exists.');
+    }
     const wasIncomplete = validateUserCompleteness(userSnap.data()) === undefined;
     const displayName = userSnap.data()?.displayName || inviteData.name;
 
@@ -353,8 +363,7 @@ export const acceptInvite = onCall(async (request) => {
       { merge: true },
     );
 
-    if (inviteDivisionId) {
-      const divisionRef = db.collection('divisions').doc(inviteDivisionId);
+    if (divisionRef) {
       tx.update(divisionRef, {
         playerIds: FieldValue.arrayUnion(uid),
         updatedAt: FieldValue.serverTimestamp(),

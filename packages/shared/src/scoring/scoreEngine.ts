@@ -146,7 +146,8 @@ function completeTiebreak(
   scorer: Player
 ): { updatedScore: LiveScore; tips: TipTrigger[]; setWinner?: Player } {
   const next = deepCloneScore(score);
-  const tb = next.tiebreakScore!;
+  const tb = next.tiebreakScore ?? { player1Points: 0, player2Points: 0 };
+  next.tiebreakScore = tb;
   const tips: TipTrigger[] = [];
 
   if (scorer === 'player1') {

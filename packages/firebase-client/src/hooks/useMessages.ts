@@ -2,8 +2,10 @@ import { useState, useEffect, useRef } from "react";
 import {
   onSnapshot,
   addDoc,
+  doc,
   getDocs,
   query,
+  runTransaction,
   where,
   writeBatch,
   type QuerySnapshot,
@@ -194,13 +196,23 @@ export async function getOrCreateDM(
     const d = snap.docs[0];
     return { id: d.id, ...(d.data() as Omit<Channel, "id">) };
   }
-  const data: Omit<Channel, "id"> = {
-    type: "direct",
-    participantIds: sorted,
-    createdAt: Date.now(),
-  };
-  const ref = await addDoc(channelsCol(), data as Channel);
-  return { id: ref.id, ...data };
+  // Length-prefixed deterministic ID guarantees two users opening a DM
+  // concurrently converge on a single channel document.
+  const deterministicId = `dm_${sorted[0].length}_${sorted[0]}_${sorted[1]}`;
+  const ref = doc(channelsCol(), deterministicId);
+  return runTransaction(db, async (tx) => {
+    const existing = await tx.get(ref);
+    if (existing.exists()) {
+      return { id: existing.id, ...(existing.data() as Omit<Channel, "id">) };
+    }
+    const data: Omit<Channel, "id"> = {
+      type: "direct",
+      participantIds: sorted,
+      createdAt: Date.now(),
+    };
+    tx.set(ref, data as Channel);
+    return { id: ref.id, ...data };
+  });
 }
 
 export async function deleteDirectChannel(channelId: string): Promise<void> {

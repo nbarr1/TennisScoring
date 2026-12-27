@@ -4,9 +4,9 @@ import {
   arrayRemove,
   arrayUnion,
   deleteField,
-  getDoc,
   getDocFromServer,
   onSnapshot,
+  runTransaction,
   setDoc,
   updateDoc,
   writeBatch,
@@ -222,9 +222,40 @@ export async function updateUserProfile(uid: string, updates: Partial<User>): Pr
 
 /** The rules cap `users/{uid}.fcmTokens` at this many entries. */
 const MAX_PUSH_TOKENS = 20;
+const REGISTERED_PUSH_TOKEN_STORAGE_KEY = 'tennis:registered-push-token';
 
 /** The token this device registered, so signing out can release it. */
 let registeredPushToken: { uid: string; token: string } | null = null;
+
+function persistRegisteredPushToken(entry: { uid: string; token: string } | null): void {
+  registeredPushToken = entry;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (entry) {
+      localStorage.setItem(REGISTERED_PUSH_TOKEN_STORAGE_KEY, JSON.stringify(entry));
+    } else {
+      localStorage.removeItem(REGISTERED_PUSH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors (private browsing, React Native without localStorage, etc.).
+  }
+}
+
+function readRegisteredPushToken(): { uid: string; token: string } | null {
+  if (registeredPushToken) return registeredPushToken;
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(REGISTERED_PUSH_TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<{ uid: string; token: string }>;
+    if (typeof parsed.uid === 'string' && typeof parsed.token === 'string') {
+      return { uid: parsed.uid, token: parsed.token };
+    }
+  } catch {
+    // Ignore malformed or unavailable storage.
+  }
+  return null;
+}
 
 /**
  * Deliberately does not bump `updatedAt`, and writes nothing when the token is
@@ -233,22 +264,25 @@ let registeredPushToken: { uid: string; token: string } | null = null;
  * `profile` identity, which re-runs its redirect effect for a value that did not
  * change.
  *
- * At the rules' cap the oldest tokens give way. A plain `arrayUnion` past the
- * cap is rejected, which left an account with 20 stale tokens unable to
- * register any new device.
+ * At the rules' cap the oldest tokens give way inside a transaction so two
+ * devices registering together do not drop each other's token.
  */
 export async function registerFcmToken(uid: string, token: string): Promise<void> {
-  registeredPushToken = { uid, token };
-  const current = ((await getDoc(userDoc(uid))).data()?.fcmTokens ?? []).filter(
-    (existing): existing is string => typeof existing === 'string',
-  );
-  if (current.includes(token)) return;
-  if (current.length < MAX_PUSH_TOKENS) {
-    await updateDoc(userDoc(uid), { fcmTokens: arrayUnion(token) });
-    return;
-  }
-  await updateDoc(userDoc(uid), {
-    fcmTokens: [...current.slice(-(MAX_PUSH_TOKENS - 1)), token],
+  persistRegisteredPushToken({ uid, token });
+  const ref = userDoc(uid);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const current = (snap.data()?.fcmTokens ?? []).filter(
+      (existing): existing is string => typeof existing === 'string',
+    );
+    if (current.includes(token)) return;
+    if (current.length < MAX_PUSH_TOKENS) {
+      tx.update(ref, { fcmTokens: arrayUnion(token) });
+      return;
+    }
+    tx.update(ref, {
+      fcmTokens: [...current.slice(-(MAX_PUSH_TOKENS - 1)), token],
+    });
   });
 }
 
@@ -260,8 +294,8 @@ export async function registerFcmToken(uid: string, token: string): Promise<void
  * notifications, message text included.
  */
 export async function releasePushToken(): Promise<void> {
-  const registered = registeredPushToken;
-  registeredPushToken = null;
+  const registered = readRegisteredPushToken();
+  persistRegisteredPushToken(null);
   if (!registered) return;
   await updateDoc(userDoc(registered.uid), { fcmTokens: arrayRemove(registered.token) });
 }

@@ -1,4 +1,4 @@
-const allowUnsafeEval =
+const allowPreviewTools =
   process.env.NODE_ENV !== 'production' ||
   process.env.VERCEL_ENV === 'preview' ||
   process.env.VERCEL_ENV === 'development';
@@ -6,10 +6,40 @@ const allowUnsafeEval =
 const scriptSrc = [
   "'self'",
   "'unsafe-inline'",
-  ...(allowUnsafeEval ? ["'unsafe-eval'"] : []),
+  ...(allowPreviewTools ? ["'unsafe-eval'", 'https://vercel.live'] : []),
   'https://www.gstatic.com',
-  'https://vercel.live',
 ].join(' ');
+
+const styleSrc = [
+  "'self'",
+  "'unsafe-inline'",
+  ...(allowPreviewTools ? ['https://vercel.live'] : []),
+].join(' ');
+
+const imgSrc = [
+  "'self'",
+  'data:',
+  'blob:',
+  'https://firebasestorage.googleapis.com',
+  ...(allowPreviewTools ? ['https://vercel.live', 'https://vercel.com'] : []),
+].join(' ');
+
+const fontSrc = [
+  "'self'",
+  ...(allowPreviewTools ? ['https://vercel.live', 'https://assets.vercel.com'] : []),
+].join(' ');
+
+const connectSrc = [
+  "'self'",
+  'https://*.googleapis.com',
+  'https://*.firebaseio.com',
+  'wss://*.firebaseio.com',
+  'https://fcm.googleapis.com',
+  'https://*.cloudfunctions.net',
+  ...(allowPreviewTools ? ['https://vercel.live', 'wss://ws-us3.pusher.com'] : []),
+].join(' ');
+
+const frameSrc = allowPreviewTools ? 'https://vercel.live' : "'none'";
 
 /** @type {import('next').NextConfig} */
 const config = {
@@ -48,11 +78,14 @@ const config = {
             value: [
               "default-src 'self'",
               `script-src ${scriptSrc}`,
-              "style-src 'self' 'unsafe-inline' https://vercel.live",
-              "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://vercel.live https://vercel.com",
-              "font-src 'self' https://vercel.live https://assets.vercel.com",
-              "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://fcm.googleapis.com https://*.cloudfunctions.net https://vercel.live wss://ws-us3.pusher.com",
-              "frame-src https://vercel.live",
+              `style-src ${styleSrc}`,
+              `img-src ${imgSrc}`,
+              `font-src ${fontSrc}`,
+              `connect-src ${connectSrc}`,
+              `frame-src ${frameSrc}`,
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
               "frame-ancestors 'none'",
             ].join('; '),
           },

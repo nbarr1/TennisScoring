@@ -1077,4 +1077,61 @@ describe('reporting a message in a division chat', () => {
     await assertSucceeds(setDoc(doc(as('leader'), 'messageReports', 'r1'), report('divC')));
     await assertFails(setDoc(doc(as('leader'), 'messageReports', 'r2'), report(DIVISION)));
   });
+
+  it('allows a DM report only under a division shared by both participants', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'channels', 'dmMixed'), { type: 'direct', participantIds: ['p1', 'outsider'] });
+      await setDoc(doc(db, 'channels', 'dmMixed', 'messages', 'm1'), {
+        content: 'hey',
+        senderId: 'outsider',
+        senderName: 'Outsider',
+        timestamp: 1,
+      });
+      await setDoc(doc(db, 'channels', 'dmShared'), { type: 'direct', participantIds: ['p1', 'p2'] });
+      await setDoc(doc(db, 'channels', 'dmShared', 'messages', 'm1'), {
+        content: 'hey',
+        senderId: 'p2',
+        senderName: 'P2',
+        timestamp: 1,
+      });
+    });
+    const dmReport = (channelId, messageSenderId, messageSenderName, divisionId) => ({
+      channelId,
+      messageId: 'm1',
+      messageContent: 'hey',
+      messageSenderId,
+      messageSenderName,
+      reportedBy: 'p1',
+      reason: 'harassment',
+      status: 'pending',
+      divisionId,
+      createdAt: 1,
+    });
+    await assertFails(setDoc(doc(as('p1'), 'messageReports', 'r-mixed'), dmReport('dmMixed', 'outsider', 'Outsider', DIVISION)));
+    await assertSucceeds(setDoc(doc(as('p1'), 'messageReports', 'r-shared'), dmReport('dmShared', 'p2', 'P2', DIVISION)));
+  });
+
+  it('rejects malformed types on match postpone and edit updates', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'matches', 'schedEdit'), baseMatch({ status: 'scheduled' }));
+      await setDoc(doc(db, 'matches', 'pendingEdit'), baseMatch({ status: 'pending_report', winner: 'player1' }));
+    });
+    await assertFails(updateDoc(doc(as('p1'), 'matches', 'schedEdit'), { scheduledAt: 'not-a-number' }));
+    await assertSucceeds(updateDoc(doc(as('p1'), 'matches', 'schedEdit'), { scheduledAt: 123456 }));
+
+    await assertFails(
+      updateDoc(doc(as('p1'), 'matches', 'pendingEdit'), {
+        liveScore: 'corrupt',
+        winner: 'player1',
+        reportSubmission: deleteField(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(as('p1'), 'matches', 'pendingEdit'), {
+        liveScore: blankScore,
+        winner: 'invalid-winner',
+        reportSubmission: deleteField(),
+      }),
+    );
+  });
 });

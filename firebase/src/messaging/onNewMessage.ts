@@ -13,19 +13,28 @@ export const onNewMessage = functions.firestore.onDocumentCreated(
     if (!message) return;
 
     const db = getFirestore();
-    const channelSnap = await db.collection('channels').doc(event.params.channelId).get();
-    const channel = channelSnap.data() as Channel | undefined;
-    if (!channel) return;
-
-    // Update channel's lastMessage
-    await channelSnap.ref.update({
-      lastMessage: {
-        content: message.content,
-        senderId: message.senderId,
-        senderName: message.senderName,
-        timestamp: message.createdAt,
-      },
+    // Update channel's lastMessage only if this message isn't older than what is
+    // already stored, so out-of-order trigger delivery doesn't regress the preview.
+    const channelRef = db.collection('channels').doc(event.params.channelId);
+    const channel = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(channelRef);
+      const data = snap.data() as Channel | undefined;
+      if (!data) return undefined;
+      const existingTimestamp = typeof data.lastMessage?.timestamp === 'number' ? data.lastMessage.timestamp : 0;
+      const incomingTimestamp = typeof message.createdAt === 'number' ? message.createdAt : 0;
+      if (incomingTimestamp >= existingTimestamp) {
+        tx.update(channelRef, {
+          lastMessage: {
+            content: message.content,
+            senderId: message.senderId,
+            senderName: message.senderName,
+            timestamp: message.createdAt,
+          },
+        });
+      }
+      return data;
     });
+    if (!channel) return;
 
     // Notify all participants except the sender. Blocking is otherwise a
     // client-side filter, so without this check a blocked sender's message
